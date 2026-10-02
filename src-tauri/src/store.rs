@@ -81,6 +81,39 @@ impl Store {
     fn read_json<T: DeserializeOwned>(&self, path: &Path) -> Result<T, String> {
         serde_json::from_slice(&self.encrypted_read(path)?).map_err(|e| e.to_string())
     }
+    fn write_indexed_json<T: Serialize>(&self, path: &Path, value: &T) -> Result<(), String> {
+        let previous = if path.exists() {
+            Some(fs::read(path).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let result = self
+            .write_json(path, value)
+            .and_then(|_| self.rebuild_index());
+        if let Err(error) = result {
+            let temp = path.with_extension("tmp");
+            let restore = match previous {
+                Some(ciphertext) => {
+                    fs::write(&temp, ciphertext).and_then(|_| fs::rename(&temp, path))
+                }
+                None => match fs::remove_file(path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e),
+                },
+            };
+            if temp.exists() {
+                let _ = fs::remove_file(temp);
+            }
+            return match restore {
+                Ok(()) => Err(error),
+                Err(restore_error) => Err(format!(
+                    "{error}; could not restore indexed file: {restore_error}"
+                )),
+            };
+        }
+        Ok(())
+    }
     fn record_path(&self, id: &str) -> Result<PathBuf, String> {
         Ok(self
             .root
@@ -165,11 +198,10 @@ impl Store {
         if !self.record_path(&derivative.capture_id)?.exists() {
             return Err("Capture not found".into());
         }
-        self.write_json(
+        self.write_indexed_json(
             &self.derivative_path(&derivative.capture_id, &derivative.kind)?,
             derivative,
-        )?;
-        self.rebuild_index()
+        )
     }
     pub fn read_record(&self, id: &str) -> Result<CaptureRecord, String> {
         self.read_json(&self.record_path(id)?)
@@ -202,8 +234,7 @@ impl Store {
         if !self.record_path(&record.id)?.exists() {
             return Err("Capture not found".into());
         }
-        self.write_json(&self.record_path(&record.id)?, record)?;
-        self.rebuild_index()
+        self.write_indexed_json(&self.record_path(&record.id)?, record)
     }
     pub fn delete_capture(&self, id: &str) -> Result<(), String> {
         // Index is rebuilt from surviving records, so deletion cannot leave a searchable tombstone.
@@ -489,6 +520,37 @@ mod tests {
             .commit_capture(&test_record("c1"), b"replacement", None)
             .is_err());
         assert_eq!(store.read_media("c1").unwrap(), b"first");
+    }
+
+    #[test]
+    fn failed_index_write_restores_annotation_and_derivative() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::test(dir.path().to_path_buf());
+        let record = test_record("c1");
+        store.commit_capture(&record, b"image", None).unwrap();
+        let artifact = DerivedArtifact {
+            schema_version: 1,
+            capture_id: "c1".into(),
+            kind: "ocr_text".into(),
+            extractor: "test".into(),
+            extractor_version: "1".into(),
+            created_at: "2026-10-02T10:01:00Z".into(),
+            text: "ocrphrase".into(),
+        };
+        fs::create_dir(store.root.join("search.tmp")).unwrap();
+        assert!(store.write_derivative(&artifact).is_err());
+        assert!(!store.root.join("derivatives/c1-ocr_text.enc").exists());
+        let mut annotated = record.clone();
+        annotated.annotation = "annotationphrase".into();
+        assert!(store.update_record(&annotated).is_err());
+        assert!(store.read_record("c1").unwrap().annotation.is_empty());
+        assert!(store.search_ids("ocrphrase").unwrap().is_empty());
+        assert!(store.search_ids("annotationphrase").unwrap().is_empty());
+        fs::remove_dir(store.root.join("search.tmp")).unwrap();
+        store.write_derivative(&artifact).unwrap();
+        store.update_record(&annotated).unwrap();
+        assert_eq!(store.search_ids("ocrphrase").unwrap(), vec!["c1"]);
+        assert_eq!(store.search_ids("annotationphrase").unwrap(), vec!["c1"]);
     }
 
     #[test]
