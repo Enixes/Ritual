@@ -53,6 +53,25 @@ struct CaptureOutcome {
     window_title: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum CaptureDecision {
+    Paused,
+    Denied,
+    Ask,
+    Allow,
+}
+fn capture_decision(settings: &Settings, executable: &str) -> CaptureDecision {
+    if settings.paused {
+        return CaptureDecision::Paused;
+    }
+    match settings.app_policies.get(&executable.to_lowercase()) {
+        None => CaptureDecision::Ask,
+        Some(value) if value == "allow" => CaptureDecision::Allow,
+        Some(value) if value == "ask" => CaptureDecision::Ask,
+        Some(_) => CaptureDecision::Denied,
+    }
+}
+
 fn failure(message: &str) -> CaptureOutcome {
     CaptureOutcome {
         status: message.into(),
@@ -95,24 +114,16 @@ fn start_capture(app: &tauri::AppHandle, region: bool) -> Result<CaptureOutcome,
     if settings.paused {
         return Ok(failure("paused"));
     }
-    let executable = platform::foreground_executable()?.to_lowercase();
-    if settings
-        .app_policies
-        .get(&executable)
-        .is_some_and(|policy| policy == "deny")
-    {
+    let executable = platform::foreground_executable()?;
+    if capture_decision(&settings, &executable) == CaptureDecision::Denied {
         return Ok(failure("denied"));
     }
     let raw = platform::active_window()?;
-    let policy = settings
-        .app_policies
-        .get(&raw.executable.to_lowercase())
-        .map(String::as_str)
-        .unwrap_or("ask");
-    if policy == "deny" {
+    let decision = capture_decision(&settings, &raw.executable);
+    if decision == CaptureDecision::Denied {
         return Ok(failure("denied"));
     }
-    if region || policy == "ask" {
+    if region || decision == CaptureDecision::Ask {
         let outcome = preview(&raw, if region { "select-region" } else { "ask" });
         *state.pending.lock().map_err(|e| e.to_string())? = Some(raw);
         if let Err(error) = app.emit("capture-pending", &outcome) {
@@ -134,15 +145,10 @@ fn commit_raw(app: &tauri::AppHandle, raw: platform::RawCapture) -> Result<Captu
         .lock()
         .map_err(|e| e.to_string())?
         .read_settings()?;
-    if settings.paused {
-        return Ok(failure("paused"));
-    }
-    if settings
-        .app_policies
-        .get(&raw.executable.to_lowercase())
-        .is_some_and(|policy| policy == "deny")
-    {
-        return Ok(failure("denied"));
+    match capture_decision(&settings, &raw.executable) {
+        CaptureDecision::Paused => return Ok(failure("paused")),
+        CaptureDecision::Denied => return Ok(failure("denied")),
+        CaptureDecision::Ask | CaptureDecision::Allow => {}
     }
     let now = Local::now();
     let id = uuid::Uuid::now_v7().to_string();
@@ -166,15 +172,10 @@ fn commit_raw(app: &tauri::AppHandle, raw: platform::RawCapture) -> Result<Captu
     let ledger_error = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let latest = store.read_settings()?;
-        if latest.paused {
-            return Ok(failure("paused"));
-        }
-        if latest
-            .app_policies
-            .get(&record.executable.to_lowercase())
-            .is_some_and(|policy| policy == "deny")
-        {
-            return Ok(failure("denied"));
+        match capture_decision(&latest, &record.executable) {
+            CaptureDecision::Paused => return Ok(failure("paused")),
+            CaptureDecision::Denied => return Ok(failure("denied")),
+            CaptureDecision::Ask | CaptureDecision::Allow => {}
         }
         store.commit_capture(&record, &raw.png, raw.uia_text.as_deref())?;
         knowledge::write_daily_note(&store, &record.captured_at[..10]).err()
@@ -399,15 +400,10 @@ fn finish_capture(
         .lock()
         .map_err(|e| e.to_string())?
         .read_settings()?;
-    if settings.paused {
-        return Ok(failure("paused"));
-    }
-    if settings
-        .app_policies
-        .get(&raw.executable.to_lowercase())
-        .is_some_and(|policy| policy == "deny")
-    {
-        return Ok(failure("denied"));
+    match capture_decision(&settings, &raw.executable) {
+        CaptureDecision::Paused => return Ok(failure("paused")),
+        CaptureDecision::Denied => return Ok(failure("denied")),
+        CaptureDecision::Ask | CaptureDecision::Allow => {}
     }
     if let Some(bounds) = region {
         let image = image::load_from_memory(&raw.png).map_err(|e| e.to_string())?;
@@ -961,6 +957,42 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_policies_default_to_ask_and_pause_takes_precedence() {
+        let mut settings = Settings::default();
+        let executable = "C:\\Program Files\\Editor\\editor.exe";
+        assert_eq!(
+            capture_decision(&settings, executable),
+            CaptureDecision::Ask
+        );
+        settings
+            .app_policies
+            .insert(executable.to_lowercase(), "allow".into());
+        assert_eq!(
+            capture_decision(&settings, executable),
+            CaptureDecision::Allow
+        );
+        settings
+            .app_policies
+            .insert(executable.to_lowercase(), "deny".into());
+        assert_eq!(
+            capture_decision(&settings, executable),
+            CaptureDecision::Denied
+        );
+        settings
+            .app_policies
+            .insert(executable.to_lowercase(), "unexpected".into());
+        assert_eq!(
+            capture_decision(&settings, executable),
+            CaptureDecision::Denied
+        );
+        settings.paused = true;
+        assert_eq!(
+            capture_decision(&settings, executable),
+            CaptureDecision::Paused
+        );
+    }
 
     #[test]
     fn recall_knowledge_filters_and_existing_note_link() {
