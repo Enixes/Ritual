@@ -251,12 +251,15 @@ fn spawn_ocr(app: tauri::AppHandle, id: String, png: Vec<u8>) {
                 created_at: Utc::now().to_rfc3339(),
                 text,
             };
-            if let Ok(store) = app.state::<AppState>().store.lock() {
-                if store.read_record(&id).is_ok() {
-                    let _ = store.write_derivative(&derivative);
-                }
+            let saved = app
+                .state::<AppState>()
+                .store
+                .lock()
+                .ok()
+                .is_some_and(|store| store.write_derivative(&derivative).is_ok());
+            if saved {
+                let _ = app.emit("capture-enriched", id);
             }
-            let _ = app.emit("capture-enriched", id);
         }
     });
 }
