@@ -98,6 +98,7 @@ export function App() {
         }
         void refresh();
       }),
+      listen<string>("capture-failed", (e) => setNotice(e.payload)),
       listen<string>("capture-enriched", (e) => {
         void refresh();
         if (selectedCaptureIdRef.current === e.payload) {

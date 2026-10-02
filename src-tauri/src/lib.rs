@@ -112,8 +112,10 @@ fn start_capture(app: &tauri::AppHandle, region: bool) -> Result<CaptureOutcome,
     if region || policy == "ask" {
         let outcome = preview(&raw, if region { "select-region" } else { "ask" });
         *state.pending.lock().map_err(|e| e.to_string())? = Some(raw);
-        app.emit("capture-pending", &outcome)
-            .map_err(|e| e.to_string())?;
+        if let Err(error) = app.emit("capture-pending", &outcome) {
+            *state.pending.lock().map_err(|e| e.to_string())? = None;
+            return Err(error.to_string());
+        }
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.show();
             let _ = window.set_focus();
@@ -642,7 +644,15 @@ pub fn run() {
                         {
                             let handle = app.clone();
                             std::thread::spawn(move || {
-                                let _ = start_capture(&handle, false);
+                                if let Err(error) = start_capture(&handle, false) {
+                                    let _ = handle.emit("capture-failed", &error);
+                                    let _ = handle
+                                        .notification()
+                                        .builder()
+                                        .title("Ritual could not capture")
+                                        .body(error)
+                                        .show();
+                                }
                             });
                         }
                         if tauri_plugin_global_shortcut::Shortcut::from_str(
