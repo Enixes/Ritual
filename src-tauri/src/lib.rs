@@ -457,12 +457,18 @@ fn get_capture(id: String, state: State<AppState>) -> Result<CaptureDetail, Stri
     })
 }
 #[tauri::command]
-fn annotate_capture(id: String, annotation: String, state: State<AppState>) -> Result<(), String> {
+fn annotate_capture(id: String, annotation: String, app: tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let store = state.store.lock().map_err(|e| e.to_string())?;
     let mut record = store.read_record(&id)?;
     record.annotation = annotation;
     store.update_record(&record)?;
-    knowledge::write_daily_note(&store, &record.captured_at[..10])
+    let ledger_error = knowledge::write_daily_note(&store, &record.captured_at[..10]).err();
+    drop(store);
+    if let Some(error) = ledger_error {
+        let _ = app.emit("ledger-error", error);
+    }
+    Ok(())
 }
 #[tauri::command]
 fn delete_capture(id: String, app: tauri::AppHandle) -> Result<(), String> {

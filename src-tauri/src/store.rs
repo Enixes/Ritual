@@ -107,23 +107,59 @@ impl Store {
     ) -> Result<(), String> {
         let media = self.media_path(&record.id)?;
         let metadata = self.record_path(&record.id)?;
-        self.encrypted_write(&media, image)?;
-        if let Err(e) = self.write_json(&metadata, record) {
-            let _ = fs::remove_file(media);
-            return Err(e);
+        let uia_path = self.derivative_path(&record.id, "uia_text")?;
+        if [media.as_path(), metadata.as_path(), uia_path.as_path()]
+            .iter()
+            .any(|path| path.exists())
+        {
+            return Err("Capture identifier already exists".into());
         }
-        if let Some(text) = uia.filter(|s| !s.is_empty()) {
-            self.write_derivative(&DerivedArtifact {
-                schema_version: 1,
-                capture_id: record.id.clone(),
-                kind: "uia_text".into(),
-                extractor: "Windows UI Automation".into(),
-                extractor_version: "1".into(),
-                created_at: chrono::Utc::now().to_rfc3339(),
-                text: text.into(),
-            })?;
+        let result = (|| {
+            self.encrypted_write(&media, image)?;
+            self.write_json(&metadata, record)?;
+            if let Some(text) = uia.filter(|s| !s.is_empty()) {
+                self.write_json(
+                    &uia_path,
+                    &DerivedArtifact {
+                        schema_version: 1,
+                        capture_id: record.id.clone(),
+                        kind: "uia_text".into(),
+                        extractor: "Windows UI Automation".into(),
+                        extractor_version: "1".into(),
+                        created_at: chrono::Utc::now().to_rfc3339(),
+                        text: text.into(),
+                    },
+                )?;
+            }
+            self.rebuild_index()
+        })();
+        if let Err(error) = result {
+            let mut cleanup_errors = Vec::new();
+            let index_temp = self.root.join("search.tmp");
+            if index_temp.is_file() {
+                if let Err(cleanup_error) = fs::remove_file(index_temp) {
+                    cleanup_errors.push(cleanup_error.to_string());
+                }
+            }
+            for path in [&uia_path, &metadata, &media] {
+                for candidate in [path.clone(), path.with_extension("tmp")] {
+                    if candidate.exists() {
+                        if let Err(cleanup_error) = fs::remove_file(&candidate) {
+                            cleanup_errors.push(cleanup_error.to_string());
+                        }
+                    }
+                }
+            }
+            return if cleanup_errors.is_empty() {
+                Err(error)
+            } else {
+                Err(format!(
+                    "{error}; could not roll back capture: {}",
+                    cleanup_errors.join("; ")
+                ))
+            };
         }
-        self.rebuild_index()
+        Ok(())
     }
     pub fn write_derivative(&self, derivative: &DerivedArtifact) -> Result<(), String> {
         if !self.record_path(&derivative.capture_id)?.exists() {
@@ -330,22 +366,10 @@ pub fn safe_id(id: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use crate::model::Bounds;
-    #[test]
-    fn archive_rejects_a_second_writer() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = Store::test(dir.path().join("archive"));
-        assert!(acquire_lock(&first.root).is_err());
-        let root = first.root.clone();
-        drop(first);
-        assert!(acquire_lock(&root).is_ok());
-    }
-    #[test]
-    fn encrypted_capture_search_and_delete() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::test(dir.path().to_path_buf());
-        let record = CaptureRecord {
+    fn test_record(id: &str) -> CaptureRecord {
+        CaptureRecord {
             schema_version: 1,
-            id: "c1".into(),
+            id: id.into(),
             captured_at: "2026-10-02T10:00:00Z".into(),
             timezone: "+05:30".into(),
             application: "Editor".into(),
@@ -363,7 +387,22 @@ mod tests {
             annotation: String::new(),
             linked_note: None,
             created_with: "0.1.0".into(),
-        };
+        }
+    }
+    #[test]
+    fn archive_rejects_a_second_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Store::test(dir.path().join("archive"));
+        assert!(acquire_lock(&first.root).is_err());
+        let root = first.root.clone();
+        drop(first);
+        assert!(acquire_lock(&root).is_ok());
+    }
+    #[test]
+    fn encrypted_capture_search_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::test(dir.path().to_path_buf());
+        let record = test_record("c1");
         store
             .commit_capture(&record, b"fakepng", Some("Chronicle error"))
             .unwrap();
@@ -412,6 +451,44 @@ mod tests {
             })
             .is_err());
         assert!(!dir.path().join("derivatives/c1-ocr_text.enc").exists());
+    }
+
+    #[test]
+    fn failed_index_write_rolls_back_new_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::test(dir.path().to_path_buf());
+        store
+            .commit_capture(&test_record("c1"), b"first", Some("original"))
+            .unwrap();
+        fs::create_dir(store.root.join("search.tmp")).unwrap();
+        assert!(store
+            .commit_capture(&test_record("c2"), b"second", Some("new term"))
+            .is_err());
+        for path in [
+            "records/c2.enc",
+            "media/c2.enc",
+            "derivatives/c2-uia_text.enc",
+            "records/c2.tmp",
+            "media/c2.tmp",
+            "derivatives/c2-uia_text.tmp",
+        ] {
+            assert!(
+                !store.root.join(path).exists(),
+                "{path} was not rolled back"
+            );
+        }
+        assert_eq!(store.search_ids("original").unwrap(), vec!["c1"]);
+        assert_eq!(store.read_media("c1").unwrap(), b"first");
+        assert!(store.search_ids("new").unwrap().is_empty());
+        fs::remove_dir(store.root.join("search.tmp")).unwrap();
+        store
+            .commit_capture(&test_record("c2"), b"second", Some("new term"))
+            .unwrap();
+        assert_eq!(store.search_ids("new").unwrap(), vec!["c2"]);
+        assert!(store
+            .commit_capture(&test_record("c1"), b"replacement", None)
+            .is_err());
+        assert_eq!(store.read_media("c1").unwrap(), b"first");
     }
 
     #[test]

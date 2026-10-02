@@ -213,10 +213,10 @@ pub fn project_day(store: &Store, date: &str) -> Result<String, String> {
     Ok(lines.join("\n") + "\n")
 }
 pub fn write_daily_note(store: &Store, date: &str) -> Result<(), String> {
-    let root = match vault_path(store) {
-        Ok(root) => root,
-        Err(_) => return Ok(()),
-    };
+    if store.read_settings()?.vault.is_none() {
+        return Ok(());
+    }
+    let root = vault_path(store)?;
     let relative = format!("Daily/{}.md", date);
     let path = checked_note(&root, &relative)?;
     let existing = if path.exists() {
@@ -304,5 +304,24 @@ mod tests {
         assert!(!project_day(&store, "2026-10-02")
             .unwrap()
             .contains("ritual:capture:a"));
+    }
+
+    #[test]
+    fn selected_vault_failure_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::test(dir.path().join("archive"));
+        assert!(write_daily_note(&store, "2026-10-02").is_ok());
+        let mut settings = store.read_settings().unwrap();
+        settings.vault = Some(
+            dir.path()
+                .join("missing-vault")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        store.write_settings(&settings).unwrap();
+        assert_eq!(
+            write_daily_note(&store, "2026-10-02").unwrap_err(),
+            "Vault folder is unavailable"
+        );
     }
 }
