@@ -39,6 +39,8 @@ Region capture is available from the app toolbar. Drag across the preview of the
 
 The main archive and index are in the Windows per-user app data folder. The chosen Markdown vault is intentionally ordinary Markdown and remains under the user's control.
 
+The archive holds an exclusive process lock while Ritual runs, so a second instance cannot write to the same files.
+
 ## Security and privacy
 
 All saved captures, screenshot bytes, UIA/OCR text, settings, and search content are encrypted with AES-256-GCM. File paths are authenticated as associated data. Windows DPAPI protects the random archive key for the current user. The app has no network feature and the interface loads no remote assets. No screenshot or OCR plaintext is staged in a temporary file.

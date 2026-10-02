@@ -26,29 +26,35 @@ fn search_terms(text: &str) -> Vec<String> {
 pub struct Store {
     pub root: PathBuf,
     pub crypto: Crypto,
+    _lock: fs::File,
 }
 
 impl Store {
     pub fn open(root: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let lock = acquire_lock(&root)?;
         for folder in ["records", "media", "derivatives"] {
             fs::create_dir_all(root.join(folder)).map_err(|e| e.to_string())?;
         }
         let store = Self {
             crypto: Crypto::load_or_create(&root)?,
             root,
+            _lock: lock,
         };
         store.recover()?;
         Ok(store)
     }
     #[cfg(test)]
     pub fn test(root: PathBuf) -> Self {
+        fs::create_dir_all(&root).unwrap();
+        let lock = acquire_lock(&root).unwrap();
         for folder in ["records", "media", "derivatives"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
         Self {
             root,
             crypto: Crypto::from_key([7; 32]),
+            _lock: lock,
         }
     }
     fn encrypted_write(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -295,6 +301,19 @@ impl Store {
     }
 }
 
+fn acquire_lock(root: &Path) -> Result<fs::File, String> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(root.join("archive.lock"))
+        .map_err(|e| e.to_string())?;
+    file.try_lock().map_err(|_| {
+        "Ritual archive is already open; use the app in the system tray".to_string()
+    })?;
+    Ok(file)
+}
+
 pub fn safe_id(id: &str) -> Result<&str, String> {
     if id.is_empty()
         || !id
@@ -311,6 +330,15 @@ pub fn safe_id(id: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
     use crate::model::Bounds;
+    #[test]
+    fn archive_rejects_a_second_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Store::test(dir.path().join("archive"));
+        assert!(acquire_lock(&first.root).is_err());
+        let root = first.root.clone();
+        drop(first);
+        assert!(acquire_lock(&root).is_ok());
+    }
     #[test]
     fn encrypted_capture_search_and_delete() {
         let dir = tempfile::tempdir().unwrap();
