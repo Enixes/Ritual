@@ -237,13 +237,22 @@ impl Store {
         self.write_indexed_json(&self.record_path(&record.id)?, record)
     }
     pub fn delete_capture(&self, id: &str) -> Result<(), String> {
-        // Index is rebuilt from surviving records, so deletion cannot leave a searchable tombstone.
-        for path in [
+        let paths = [
             self.record_path(id)?,
             self.media_path(id)?,
             self.derivative_path(id, "uia_text")?,
             self.derivative_path(id, "ocr_text")?,
-        ] {
+        ];
+        // Remove the old index first so an interrupted deletion cannot retain searchable text.
+        let index = self.root.join("search.enc");
+        if index.exists() {
+            fs::remove_file(index).map_err(|e| e.to_string())?;
+        }
+        let index_temp = self.root.join("search.tmp");
+        if index_temp.is_file() {
+            fs::remove_file(index_temp).map_err(|e| e.to_string())?;
+        }
+        for path in paths {
             if path.exists() {
                 fs::remove_file(path).map_err(|e| e.to_string())?;
             }
@@ -252,6 +261,10 @@ impl Store {
     }
     fn recover(&self) -> Result<(), String> {
         // Interrupted atomic writes contain ciphertext only. Remove them and orphaned blobs.
+        let index_temp = self.root.join("search.tmp");
+        if index_temp.is_file() {
+            fs::remove_file(index_temp).map_err(|e| e.to_string())?;
+        }
         for folder in ["records", "media", "derivatives"] {
             for entry in fs::read_dir(self.root.join(folder)).map_err(|e| e.to_string())? {
                 let path = entry.map_err(|e| e.to_string())?.path();
@@ -554,6 +567,23 @@ mod tests {
     }
 
     #[test]
+    fn failed_index_rebuild_after_deletion_cannot_leave_stale_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::test(dir.path().to_path_buf());
+        store
+            .commit_capture(&test_record("c1"), b"image", Some("deletedphrase"))
+            .unwrap();
+        fs::create_dir(store.root.join("search.tmp")).unwrap();
+        assert!(store.delete_capture("c1").is_err());
+        assert!(!store.root.join("search.enc").exists());
+        assert!(!store.root.join("records/c1.enc").exists());
+        assert!(!store.root.join("media/c1.enc").exists());
+        assert!(!store.root.join("derivatives/c1-uia_text.enc").exists());
+        fs::remove_dir(store.root.join("search.tmp")).unwrap();
+        assert!(store.search_ids("deletedphrase").unwrap().is_empty());
+    }
+
+    #[test]
     fn recovery_purges_orphans_and_rebuilds_index() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::test(dir.path().to_path_buf());
@@ -564,10 +594,12 @@ mod tests {
         )
         .unwrap();
         fs::write(store.root.join("records/interrupted.tmp"), b"ciphertext").unwrap();
+        fs::write(store.root.join("search.tmp"), b"encrypted index temp").unwrap();
         store.recover().unwrap();
         assert!(!store.root.join("media/orphan.enc").exists());
         assert!(!store.root.join("derivatives/orphan-ocr_text.enc").exists());
         assert!(!store.root.join("records/interrupted.tmp").exists());
+        assert!(!store.root.join("search.tmp").exists());
         assert!(fs::read(store.root.join("search.enc"))
             .unwrap()
             .starts_with(b"RITUAL01"));
