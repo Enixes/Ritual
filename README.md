@@ -4,7 +4,7 @@ Ritual is a Windows-first, local personal context ledger and Markdown companion.
 
 ## Build
 
-Requirements: Windows 10 or 11, Rust stable with the MSVC target, Node.js 20+, Tauri 2 Windows prerequisites, and Tesseract 5 on `PATH` for OCR. OCR is optional at runtime; screenshot, metadata, UI Automation extraction, and all other flows work without it.
+Requirements: Windows 10 or 11, Rust stable with the MSVC target, Node.js 20+, Tauri 2 Windows prerequisites, and Tesseract 5 for OCR. Ritual looks on `PATH` and in the standard `Program Files/Tesseract-OCR` location. OCR is optional at runtime; screenshot, metadata, UI Automation extraction, and all other flows work without it. Settings shows whether local OCR is available.
 
 ```powershell
 npm install
@@ -48,7 +48,7 @@ All saved captures, screenshot bytes, UIA/OCR text, settings, and search content
 
 DPAPI does not protect against malware already running as the same Windows user. Deletion removes the record, media, derivatives, and index entry and regenerates the daily ledger; filesystem snapshots or SSD wear leveling can retain old encrypted bytes. A user-requested export is plaintext by design and should be stored accordingly.
 
-UI Automation is bounded and best effort. Password elements are skipped where UIA marks them as such. Some apps expose no useful text. Tesseract OCR runs asynchronously when installed locally and available on `PATH`; the current installer does not bundle it. Capture succeeds if OCR is unavailable.
+UI Automation is bounded and best effort. Password elements are skipped where UIA marks them as such. Some apps expose no useful text. Tesseract OCR runs asynchronously when installed locally; the current installer does not bundle it. Capture succeeds if OCR is unavailable.
 
 Ritual refuses a capture when Windows cannot identify the foreground executable, because it cannot apply that app's Allow/Ask/Deny policy reliably.
 

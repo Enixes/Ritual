@@ -9,6 +9,8 @@ use base64::Engine;
 use chrono::{Local, Utc};
 use model::{CaptureDetail, CaptureRecord, DerivedArtifact, SearchHit, Settings};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::str::FromStr;
 use std::{
     io::{Read, Write},
@@ -259,13 +261,20 @@ fn spawn_ocr(app: tauri::AppHandle, id: String, png: Vec<u8>) {
     });
 }
 fn tesseract_memory(png: &[u8]) -> Result<String, String> {
-    let mut child = Command::new("tesseract")
-        .args(["stdin", "stdout", "-l", "eng"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut child = tesseract_candidates()
+        .into_iter()
+        .find_map(|candidate| {
+            let mut command = Command::new(candidate);
+            command
+                .args(["stdin", "stdout", "-l", "eng"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            command.creation_flags(0x08000000);
+            command.spawn().ok()
+        })
+        .ok_or("Local OCR unavailable: install Tesseract 5")?;
     let mut stdin = child.stdin.take().ok_or("OCR input unavailable")?;
     let input = png.to_vec();
     let writer = std::thread::spawn(move || stdin.write_all(&input));
@@ -299,10 +308,50 @@ fn tesseract_memory(png: &[u8]) -> Result<String, String> {
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
+            let _ = child.wait();
+            let _ = writer.join();
+            let _ = reader.join();
             return Err("OCR timed out".into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+fn tesseract_candidates() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    let mut candidates = vec![PathBuf::from("tesseract")];
+    #[cfg(not(windows))]
+    let candidates = vec![PathBuf::from("tesseract")];
+    #[cfg(windows)]
+    for variable in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(root) = std::env::var_os(variable) {
+            candidates.push(PathBuf::from(root).join("Tesseract-OCR/tesseract.exe"));
+        }
+    }
+    candidates
+}
+#[tauri::command]
+fn ocr_status() -> String {
+    for candidate in tesseract_candidates() {
+        let mut command = Command::new(candidate);
+        command.arg("--version");
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        if let Ok(output) = command.output() {
+            if output.status.success() {
+                let bytes = if output.stdout.is_empty() {
+                    &output.stderr
+                } else {
+                    &output.stdout
+                };
+                let version = String::from_utf8_lossy(bytes);
+                return format!(
+                    "Available: {}",
+                    version.lines().next().unwrap_or("Tesseract")
+                );
+            }
+        }
+    }
+    "Unavailable: install Tesseract 5 for screenshot text extraction".into()
 }
 
 #[tauri::command]
@@ -870,6 +919,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             capture_window,
             capture_region,
+            ocr_status,
             finish_capture,
             list_captures,
             get_capture,

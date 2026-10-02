@@ -11,6 +11,7 @@ import type {
 export const api = {
   captureWindow: () => invoke<CaptureOutcome>("capture_window"),
   captureRegion: () => invoke<CaptureOutcome>("capture_region"),
+  ocrStatus: () => invoke<string>("ocr_status"),
   finishCapture: (allow: boolean, region?: Bounds) =>
     invoke<CaptureOutcome>("finish_capture", { allow, region: region ?? null }),
   listCaptures: () => invoke<CaptureRecord[]>("list_captures"),

@@ -46,6 +46,7 @@ export function App() {
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [ocrStatus, setOcrStatus] = useState("Checking local OCR…");
   const [pending, setPending] = useState<CaptureOutcome | null>(null);
   const [selection, setSelection] = useState<Bounds | null>(null);
   const [notice, setNotice] = useState("");
@@ -125,6 +126,21 @@ export function App() {
   useEffect(() => {
     if (searchOpen) searchRef.current?.focus();
   }, [searchOpen]);
+  useEffect(() => {
+    if (!settingsOpen) return;
+    let active = true;
+    void api
+      .ocrStatus()
+      .then((status) => {
+        if (active) setOcrStatus(status);
+      })
+      .catch((error) => {
+        if (active) setOcrStatus(errorText(error));
+      });
+    return () => {
+      active = false;
+    };
+  }, [settingsOpen]);
   useEffect(() => {
     if (!searchOpen) return;
     const timer = window.setTimeout(() => {
@@ -757,6 +773,23 @@ export function App() {
                 <small>{settings.vault || "No folder selected"}</small>
               </span>
               <button onClick={() => void chooseVault()}>Choose folder</button>
+            </div>
+            <div className="setting-row">
+              <span>
+                <strong>Local OCR</strong>
+                <small>{ocrStatus}</small>
+              </span>
+              <button
+                onClick={() => {
+                  setOcrStatus("Checking local OCR…");
+                  void api
+                    .ocrStatus()
+                    .then(setOcrStatus)
+                    .catch((error) => setOcrStatus(errorText(error)));
+                }}
+              >
+                Check again
+              </button>
             </div>
             <label className="setting-row">
               <span>
