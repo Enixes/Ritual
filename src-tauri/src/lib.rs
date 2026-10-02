@@ -23,7 +23,7 @@ use std::{
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    Emitter, Manager, State, WindowEvent,
+    Emitter, Manager, PhysicalPosition, State, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
@@ -33,6 +33,7 @@ struct AppState {
     pending: Mutex<Option<platform::RawCapture>>,
     capture_in_progress: AtomicBool,
     shortcut_warning: Mutex<Option<String>>,
+    latest_toast: Mutex<Option<CaptureOutcome>>,
 }
 struct CaptureGuard<'a>(&'a AtomicBool);
 impl Drop for CaptureGuard<'_> {
@@ -41,7 +42,7 @@ impl Drop for CaptureGuard<'_> {
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 struct CaptureOutcome {
     status: String,
     id: Option<String>,
@@ -160,7 +161,7 @@ fn commit_raw(app: &tauri::AppHandle, raw: platform::RawCapture) -> Result<Captu
         linked_note: None,
         created_with: env!("CARGO_PKG_VERSION").into(),
     };
-    {
+    let ledger_error = {
         let store = state.store.lock().map_err(|e| e.to_string())?;
         let latest = store.read_settings()?;
         if latest.paused {
@@ -174,8 +175,8 @@ fn commit_raw(app: &tauri::AppHandle, raw: platform::RawCapture) -> Result<Captu
             return Ok(failure("denied"));
         }
         store.commit_capture(&record, &raw.png, raw.uia_text.as_deref())?;
-        knowledge::write_daily_note(&store, &record.captured_at[..10])?;
-    }
+        knowledge::write_daily_note(&store, &record.captured_at[..10]).err()
+    };
     spawn_ocr(app.clone(), id.clone(), raw.png);
     let outcome = CaptureOutcome {
         status: "committed".into(),
@@ -184,14 +185,54 @@ fn commit_raw(app: &tauri::AppHandle, raw: platform::RawCapture) -> Result<Captu
         application: Some(raw.application),
         window_title: Some(raw.window_title),
     };
-    let _ = app
-        .notification()
-        .builder()
-        .title("Ritual captured")
-        .body("Capture saved locally")
-        .show();
+    *state.latest_toast.lock().map_err(|e| e.to_string())? = Some(outcome.clone());
     let _ = app.emit("capture-committed", &outcome);
+    if let Some(error) = ledger_error {
+        let _ = app.emit("ledger-error", error);
+    }
+    if !show_capture_toast(app, &record.bounds) {
+        let _ = app
+            .notification()
+            .builder()
+            .title("Ritual captured")
+            .body("Capture saved locally")
+            .show();
+    }
     Ok(outcome)
+}
+fn show_capture_toast(app: &tauri::AppHandle, bounds: &model::Bounds) -> bool {
+    let Some(window) = app.get_webview_window("capture-toast") else {
+        return false;
+    };
+    let center_x = bounds.x as i64 + bounds.width as i64 / 2;
+    let center_y = bounds.y as i64 + bounds.height as i64 / 2;
+    let monitor = app
+        .available_monitors()
+        .ok()
+        .and_then(|monitors| {
+            monitors.into_iter().find(|monitor| {
+                let position = monitor.position();
+                let size = monitor.size();
+                center_x >= position.x as i64
+                    && center_x < position.x as i64 + size.width as i64
+                    && center_y >= position.y as i64
+                    && center_y < position.y as i64 + size.height as i64
+            })
+        })
+        .or_else(|| app.primary_monitor().ok().flatten());
+    if let (Some(monitor), Ok(size)) = (monitor, window.outer_size()) {
+        let area = monitor.work_area();
+        let left = area.position.x as i64;
+        let top = area.position.y as i64;
+        let x = (left + area.size.width as i64 - size.width as i64 - 24).max(left);
+        let y = (top + area.size.height as i64 - size.height as i64 - 24).max(top);
+        let position = PhysicalPosition::new(
+            x.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            y.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+        );
+        let _ = window.set_position(position);
+    }
+    window.show().is_ok()
 }
 fn spawn_ocr(app: tauri::AppHandle, id: String, png: Vec<u8>) {
     std::thread::spawn(move || {
@@ -376,11 +417,18 @@ fn annotate_capture(id: String, annotation: String, state: State<AppState>) -> R
     knowledge::write_daily_note(&store, &record.captured_at[..10])
 }
 #[tauri::command]
-fn delete_capture(id: String, state: State<AppState>) -> Result<(), String> {
+fn delete_capture(id: String, app: tauri::AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
     let store = state.store.lock().map_err(|e| e.to_string())?;
     let record = store.read_record(&id)?;
     store.delete_capture(&id)?;
-    knowledge::write_daily_note(&store, &record.captured_at[..10])
+    let ledger_error = knowledge::write_daily_note(&store, &record.captured_at[..10]).err();
+    drop(store);
+    let _ = app.emit("capture-deleted", id);
+    if let Some(error) = ledger_error {
+        let _ = app.emit("ledger-error", error);
+    }
+    Ok(())
 }
 #[tauri::command]
 fn search(query: String, scope: String, state: State<AppState>) -> Result<Vec<SearchHit>, String> {
@@ -588,6 +636,57 @@ fn hide_search_overlay(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 #[tauri::command]
+fn latest_capture_toast(state: State<AppState>) -> Result<Option<CaptureOutcome>, String> {
+    Ok(state
+        .latest_toast
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone())
+}
+#[tauri::command]
+fn hide_capture_toast(app: tauri::AppHandle, id: Option<String>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut latest = state.latest_toast.lock().map_err(|e| e.to_string())?;
+    if id
+        .as_ref()
+        .is_some_and(|id| latest.as_ref().and_then(|outcome| outcome.id.as_ref()) != Some(id))
+    {
+        return Ok(());
+    }
+    *latest = None;
+    drop(latest);
+    if let Some(window) = app.get_webview_window("capture-toast") {
+        window.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+#[tauri::command]
+fn open_capture_from_toast(
+    app: tauri::AppHandle,
+    id: String,
+    annotate: bool,
+) -> Result<(), String> {
+    app.state::<AppState>()
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .read_record(&id)?;
+    hide_capture_toast(app.clone(), Some(id.clone()))?;
+    if let Some(window) = app.get_webview_window("main") {
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+    }
+    app.emit(
+        if annotate {
+            "annotate-capture"
+        } else {
+            "open-capture"
+        },
+        id,
+    )
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
 fn open_overlay_result(app: tauri::AppHandle, kind: String, id: String) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("search") {
         window.hide().map_err(|e| e.to_string())?;
@@ -676,6 +775,7 @@ pub fn run() {
                 pending: Mutex::new(None),
                 capture_in_progress: AtomicBool::new(false),
                 shortcut_warning: Mutex::new(None),
+                latest_toast: Mutex::new(None),
             });
             let show = MenuItem::with_id(app, "show", "Open Ritual", true, None::<&str>)?;
             let pause =
@@ -724,6 +824,20 @@ pub fn run() {
             .center()
             .visible(false)
             .build()?;
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "capture-toast",
+                tauri::WebviewUrl::App("index.html?toast=1".into()),
+            )
+            .title("Ritual capture")
+            .inner_size(400.0, 110.0)
+            .decorations(false)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .center()
+            .visible(false)
+            .build()?;
             let mut warnings = Vec::new();
             if let Err(error) = app
                 .global_shortcut()
@@ -746,7 +860,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" {
+            if ["main", "search", "capture-toast"].contains(&window.label()) {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
@@ -772,6 +886,9 @@ pub fn run() {
             link_capture,
             day_ledger,
             hide_search_overlay,
+            latest_capture_toast,
+            hide_capture_toast,
+            open_capture_from_toast,
             open_overlay_result,
             export_archive
         ])

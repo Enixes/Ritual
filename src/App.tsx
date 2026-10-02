@@ -49,10 +49,6 @@ export function App() {
   const [pending, setPending] = useState<CaptureOutcome | null>(null);
   const [selection, setSelection] = useState<Bounds | null>(null);
   const [notice, setNotice] = useState("");
-  const [captureToast, setCaptureToast] = useState<{
-    id: string;
-    title: string;
-  } | null>(null);
   const [focusAnnotationId, setFocusAnnotationId] = useState<string | null>(
     null,
   );
@@ -89,16 +85,16 @@ export function App() {
         setPending(e.payload);
         setSelection(null);
       }),
-      listen<CaptureOutcome>("capture-committed", (e) => {
-        if (e.payload.id) {
-          setCaptureToast({
-            id: e.payload.id,
-            title: e.payload.application ?? "window",
-          });
-        }
+      listen<CaptureOutcome>("capture-committed", () => void refresh()),
+      listen<string>("capture-deleted", (e) => {
+        if (selectedCaptureIdRef.current === e.payload)
+          setSelectedCapture(null);
         void refresh();
       }),
       listen<string>("capture-failed", (e) => setNotice(e.payload)),
+      listen<string>("ledger-error", (e) =>
+        setNotice(`Daily note could not update: ${e.payload}`),
+      ),
       listen<string>("capture-enriched", (e) => {
         void refresh();
         if (selectedCaptureIdRef.current === e.payload) {
@@ -112,6 +108,9 @@ export function App() {
       listen<Settings>("settings-changed", (e) => setSettings(e.payload)),
       listen<string>("open-capture", (e) => {
         void showCapture(e.payload);
+      }),
+      listen<string>("annotate-capture", (e) => {
+        void showCapture(e.payload, true);
       }),
       listen<string>("open-note", (e) => {
         void showNote(e.payload);
@@ -161,11 +160,6 @@ export function App() {
       return () => window.clearTimeout(id);
     }
   }, [notice]);
-  useEffect(() => {
-    if (!captureToast) return;
-    const id = window.setTimeout(() => setCaptureToast(null), 15000);
-    return () => window.clearTimeout(id);
-  }, [captureToast]);
 
   const today = useMemo(
     () => records.filter((r) => r.captured_at.slice(0, 10) === localDate()),
@@ -609,56 +603,6 @@ export function App() {
           <button onClick={() => setNotice("")}>×</button>
         </div>
       )}
-      {captureToast && (
-        <div className="toast capture-toast" role="status">
-          <span>Captured {captureToast.title}</span>
-          <div className="capture-toast-actions">
-            <button
-              onClick={() => {
-                void showCapture(captureToast.id);
-                setCaptureToast(null);
-              }}
-            >
-              Open
-            </button>
-            <button
-              onClick={() => {
-                void showCapture(captureToast.id, true);
-                setCaptureToast(null);
-              }}
-            >
-              Annotate
-            </button>
-            <button
-              onClick={() => {
-                if (
-                  !window.confirm(
-                    "Delete this capture, image, extracted text, and search entries?",
-                  )
-                )
-                  return;
-                void api
-                  .deleteCapture(captureToast.id)
-                  .then(async () => {
-                    if (selectedCaptureIdRef.current === captureToast.id)
-                      setSelectedCapture(null);
-                    setCaptureToast(null);
-                    await refresh();
-                  })
-                  .catch((error) => setNotice(errorText(error)));
-              }}
-            >
-              Delete
-            </button>
-            <button
-              aria-label="Dismiss capture message"
-              onClick={() => setCaptureToast(null)}
-            >
-              ×
-            </button>
-          </div>
-        </div>
-      )}
       {searchOpen && (
         <div
           className="modal-backdrop"
@@ -1075,7 +1019,11 @@ export function SearchOverlay() {
         void api.hideOverlay();
         setQuery("");
       }
-      if (event.key === "Enter" && hits[0] && document.activeElement === input.current)
+      if (
+        event.key === "Enter" &&
+        hits[0] &&
+        document.activeElement === input.current
+      )
         void api.openOverlayResult(hits[0].kind, hits[0].id);
     };
     window.addEventListener("keydown", onKey);
@@ -1126,6 +1074,91 @@ export function SearchOverlay() {
               (query ? "No matches yet." : "Search your captures and notes.")}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+export function CaptureToast() {
+  const [capture, setCapture] = useState<CaptureOutcome | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    const listener = listen<CaptureOutcome>("capture-committed", (event) => {
+      setCapture(event.payload);
+      setError("");
+    });
+    void listener
+      .then(() => api.latestToast())
+      .then((latest) => {
+        if (!cancelled && latest?.id)
+          setCapture((current) => current ?? latest);
+      })
+      .catch((reason) => setError(errorText(reason)));
+    return () => {
+      cancelled = true;
+      void listener.then((unlisten) => unlisten());
+    };
+  }, []);
+  useEffect(() => {
+    if (!capture?.id) return;
+    const timer = window.setTimeout(() => {
+      void api.hideToast(capture.id!);
+      setCapture(null);
+    }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [capture?.id]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") void api.hideToast(capture?.id ?? undefined);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [capture?.id]);
+  const openCapture = async (annotate: boolean) => {
+    if (!capture?.id) return;
+    try {
+      await api.openToastCapture(capture.id, annotate);
+      setCapture(null);
+    } catch (reason) {
+      setError(errorText(reason));
+    }
+  };
+  const deleteCapture = async () => {
+    if (!capture?.id) return;
+    if (!window.confirm("Delete this capture and its extracted text?")) return;
+    try {
+      await api.deleteCapture(capture.id);
+      await api.hideToast(capture.id);
+      setCapture(null);
+    } catch (reason) {
+      setError(errorText(reason));
+    }
+  };
+  return (
+    <div className="capture-toast-window" role="status">
+      <div className="capture-toast-heading">
+        <strong>✓ Captured {capture?.application ?? "window"}</strong>
+        <button
+          aria-label="Dismiss"
+          onClick={() => void api.hideToast(capture?.id ?? undefined)}
+        >
+          ×
+        </button>
+      </div>
+      <div className="capture-toast-title">
+        {error || capture?.window_title || "Saved locally"}
+      </div>
+      <div className="capture-toast-buttons">
+        <button onClick={() => void openCapture(true)} disabled={!capture?.id}>
+          Annotate
+        </button>
+        <button onClick={() => void openCapture(false)} disabled={!capture?.id}>
+          Open
+        </button>
+        <button onClick={() => void deleteCapture()} disabled={!capture?.id}>
+          Delete
+        </button>
       </div>
     </div>
   );

@@ -529,25 +529,58 @@ button:disabled {
   color: white;
   font-size: 18px;
 }
-.capture-toast {
-  bottom: 78px;
-  flex-wrap: wrap;
-  max-width: min(520px, calc(100vw - 48px));
-}
-.capture-toast-actions {
+.capture-toast-window {
+  width: 100vw;
+  height: 100vh;
+  background: #2e533b;
+  color: white;
+  padding: 13px 17px;
   display: flex;
-  gap: 4px;
-  align-items: center;
-}
-.capture-toast-actions button {
+  flex-direction: column;
+  gap: 6px;
   font-size: 12px;
-  padding: 5px 7px;
-  cursor: pointer;
 }
-.capture-toast-actions button:hover,
-.capture-toast-actions button:focus-visible {
+.capture-toast-heading,
+.capture-toast-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.capture-toast-heading strong,
+.capture-toast-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.capture-toast-heading strong {
+  flex: 1;
+  font-size: 13px;
+}
+.capture-toast-heading button,
+.capture-toast-buttons button {
+  background: none;
+  border: 0;
+  color: white;
+  padding: 3px 7px;
+}
+.capture-toast-heading button {
+  font-size: 20px;
+  line-height: 1;
+}
+.capture-toast-title {
+  opacity: 0.8;
+  min-height: 16px;
+}
+.capture-toast-buttons {
+  margin-top: auto;
+}
+.capture-toast-buttons button {
   background: #ffffff24;
-  border-radius: 4px;
+  border-radius: 5px;
+}
+.capture-toast-buttons button:hover,
+.capture-toast-buttons button:focus-visible {
+  background: #ffffff42;
 }
 .modal-backdrop {
   position: fixed;

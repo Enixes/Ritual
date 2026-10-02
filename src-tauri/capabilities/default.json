@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Ritual main window",
-  "windows": ["main", "search"],
+  "windows": ["main", "search", "capture-toast"],
   "permissions": ["core:default", "dialog:default"]
 }

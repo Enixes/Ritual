@@ -36,6 +36,11 @@ export const api = {
   export: (destination: string) =>
     invoke<string>("export_archive", { destination }),
   hideOverlay: () => invoke<void>("hide_search_overlay"),
+  latestToast: () => invoke<CaptureOutcome | null>("latest_capture_toast"),
+  hideToast: (id?: string) =>
+    invoke<void>("hide_capture_toast", { id: id ?? null }),
+  openToastCapture: (id: string, annotate: boolean) =>
+    invoke<void>("open_capture_from_toast", { id, annotate }),
   openOverlayResult: (kind: string, id: string) =>
     invoke<void>("open_overlay_result", { kind, id }),
 };

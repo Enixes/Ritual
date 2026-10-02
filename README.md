@@ -18,6 +18,7 @@ For an installer: `npm run tauri build`. On Windows, the app uses WebView2 throu
 1. Open **Settings**, choose an existing Markdown vault, and set app permissions. Unknown apps default to **Ask**.
    If Windows has already claimed a shortcut, Ritual stays open and shows a banner so you can change it.
 2. Press `Ctrl+Shift+Space` while another window is active. Review and save the capture. The capture shortcut can be changed in Settings.
+   A small floating confirmation offers **Annotate**, **Open**, and **Delete** without requiring the main window to be in front.
 3. Use `Ctrl+Alt+Space` for global search, or search from the main app. Choose **All**, **Recall**, or **Knowledge**.
    Search also accepts `app:edge`, `before:2026-10-03`, and `after:2026-10-01` filters.
 4. Open a capture in Inbox, annotate it, and promote or link it to a note.

@@ -5,6 +5,7 @@ Run on a fresh Windows 10/11 user profile with Tesseract 5 installed on `PATH` f
 1. Launch Ritual, choose an existing Markdown vault, and confirm `Ctrl+Shift+Space` and `Ctrl+Alt+Space` register. Set one test app to **Allow** and another to **Deny**.
    Close the main window, reopen it from the tray, and verify the shortcuts still work while it is hidden. Pause and resume from the tray.
 2. Capture the allowed app with the global shortcut. Confirm the original screenshot, app name, window title, timestamp, and bounds in the inspector. Confirm the denied app creates no record. Pause capture and confirm the shortcut saves nothing.
+   While the main window is hidden, check the floating confirmation's **Open**, **Annotate**, and **Delete** actions, then let another confirmation dismiss itself after 15 seconds.
 3. Capture a selected region from the toolbar. Confirm the saved screenshot contains only the selected area and its bounds and `capture_type` are correct.
 4. Put distinct visible text on screen, capture it, and wait for OCR. Search for that text under **Recall** and inspect the OCR provenance. Repeat with an app that exposes UI Automation text.
 5. Search from the main app and the global overlay with **All**, **Recall**, and **Knowledge**. Check `app:`, `before:`, and `after:` filters.
