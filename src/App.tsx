@@ -35,6 +35,7 @@ export function App() {
   const [records, setRecords] = useState<CaptureRecord[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [shortcutWarning, setShortcutWarning] = useState<string | null>(null);
   const [selectedCapture, setSelectedCapture] = useState<CaptureDetail | null>(
     null,
   );
@@ -54,12 +55,14 @@ export function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextRecords, nextSettings] = await Promise.all([
+      const [nextRecords, nextSettings, warning] = await Promise.all([
         api.listCaptures(),
         api.settings(),
+        api.shortcutWarning(),
       ]);
       setRecords(nextRecords);
       setSettings(nextSettings);
+      setShortcutWarning(warning);
       if (nextSettings.vault) setNotes(await api.listNotes());
       else setNotes([]);
     } catch (e) {
@@ -83,6 +86,7 @@ export function App() {
         void refresh();
       }),
       listen("open-search", () => setSearchOpen(true)),
+      listen<Settings>("settings-changed", (e) => setSettings(e.payload)),
       listen<string>("open-capture", (e) => {
         void showCapture(e.payload);
       }),
@@ -274,6 +278,7 @@ export function App() {
     try {
       await api.saveSettings(next);
       setSettings(next);
+      setShortcutWarning(null);
       setNotice("Settings saved");
       if (next.vault) await refresh();
     } catch (e) {
@@ -373,6 +378,15 @@ export function App() {
             </button>
           </div>
         </header>
+        {shortcutWarning && (
+          <button
+            className="shortcut-warning"
+            onClick={() => setSettingsOpen(true)}
+          >
+            Some global shortcuts could not start. Open Settings to change them.{" "}
+            {shortcutWarning}
+          </button>
+        )}
         <div className="workspace">
           <section className="list-pane">
             <div className="pane-header">

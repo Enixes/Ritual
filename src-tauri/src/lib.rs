@@ -1,4 +1,5 @@
 mod crypto;
+mod export;
 mod knowledge;
 mod model;
 mod platform;
@@ -10,7 +11,6 @@ use model::{CaptureDetail, CaptureRecord, DerivedArtifact, SearchHit, Settings};
 use sha2::{Digest, Sha256};
 use std::str::FromStr;
 use std::{
-    fs,
     io::{Read, Write},
     path::PathBuf,
     process::{Command, Stdio},
@@ -20,7 +20,11 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager, State};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    Emitter, Manager, State, WindowEvent,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
@@ -28,6 +32,7 @@ struct AppState {
     store: Mutex<store::Store>,
     pending: Mutex<Option<platform::RawCapture>>,
     capture_in_progress: AtomicBool,
+    shortcut_warning: Mutex<Option<String>>,
 }
 struct CaptureGuard<'a>(&'a AtomicBool);
 impl Drop for CaptureGuard<'_> {
@@ -319,8 +324,8 @@ fn finish_capture(
             || bounds.height == 0
             || bounds.x < 0
             || bounds.y < 0
-            || bounds.x as u32 + bounds.width > image.width()
-            || bounds.y as u32 + bounds.height > image.height()
+            || bounds.x as u64 + bounds.width as u64 > image.width() as u64
+            || bounds.y as u64 + bounds.height as u64 > image.height() as u64
         {
             return Err("Invalid region".into());
         }
@@ -461,6 +466,14 @@ fn get_settings(state: State<AppState>) -> Result<Settings, String> {
         .read_settings()
 }
 #[tauri::command]
+fn shortcut_warning(state: State<AppState>) -> Result<Option<String>, String> {
+    Ok(state
+        .shortcut_warning
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone())
+}
+#[tauri::command]
 fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
     for policy in settings.app_policies.values() {
         if !["allow", "ask", "deny"].contains(&policy.as_str()) {
@@ -521,6 +534,7 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
             knowledge::write_daily_note(&store, &date)?;
         }
     }
+    *state.shortcut_warning.lock().map_err(|e| e.to_string())? = None;
     Ok(())
 }
 #[tauri::command]
@@ -597,76 +611,9 @@ fn open_overlay_result(app: tauri::AppHandle, kind: String, id: String) -> Resul
 #[tauri::command]
 fn export_archive(destination: String, state: State<AppState>) -> Result<String, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
-    let target = PathBuf::from(destination);
-    if target.exists() {
-        return Err("Choose a new, empty export folder".into());
-    }
-    let parent = target
-        .parent()
-        .ok_or("Invalid export folder")?
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    let target = parent.join(target.file_name().ok_or("Invalid export folder")?);
-    let archive_root = store.root.canonicalize().map_err(|e| e.to_string())?;
-    if target.starts_with(&archive_root) {
-        return Err("Export must be outside the encrypted archive".into());
-    }
-    let vault = store.read_settings()?.vault;
-    if let Some(vault) = &vault {
-        let vault_root = PathBuf::from(vault)
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
-        if target.starts_with(vault_root) {
-            return Err("Export must be outside the Markdown vault".into());
-        }
-    }
-    let notes = if vault.is_some() {
-        knowledge::list_notes(&store)?
-    } else {
-        Vec::new()
-    };
-    fs::create_dir(&target).map_err(|e| e.to_string())?;
-    for folder in ["records", "media", "derivatives", "notes"] {
-        fs::create_dir(target.join(folder)).map_err(|e| e.to_string())?;
-    }
-    let records = store.list_records()?;
-    for record in &records {
-        fs::write(
-            target.join("records").join(format!("{}.json", record.id)),
-            serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        fs::write(
-            target.join("media").join(format!("{}.png", record.id)),
-            store.read_media(&record.id)?,
-        )
-        .map_err(|e| e.to_string())?;
-        for d in store.derivatives(&record.id)? {
-            fs::write(
-                target
-                    .join("derivatives")
-                    .join(format!("{}-{}.json", record.id, d.kind)),
-                serde_json::to_vec_pretty(&d).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
-        }
-    }
-    if vault.is_some() {
-        for note in notes {
-            let path = target.join("notes").join(&note.path);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            fs::write(path, note.content).map_err(|e| e.to_string())?;
-        }
-    }
-    let manifest = serde_json::json!({"format":"ritual-export","schema_version":1,"created_at":Utc::now().to_rfc3339(),"capture_count":records.len(),"encryption":"none; user-requested plaintext export"});
-    fs::write(
-        target.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(target.to_string_lossy().into_owned())
+    Ok(export::export_archive(&store, &PathBuf::from(destination))?
+        .to_string_lossy()
+        .into_owned())
 }
 
 pub fn run() {
@@ -722,7 +669,42 @@ pub fn run() {
                 store: Mutex::new(store),
                 pending: Mutex::new(None),
                 capture_in_progress: AtomicBool::new(false),
+                shortcut_warning: Mutex::new(None),
             });
+            let show = MenuItem::with_id(app, "show", "Open Ritual", true, None::<&str>)?;
+            let pause =
+                MenuItem::with_id(app, "pause", "Pause or resume capture", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit Ritual", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show, &pause, &quit])?;
+            let icon = app
+                .default_window_icon()
+                .ok_or("App icon unavailable")?
+                .clone();
+            TrayIconBuilder::new()
+                .icon(icon)
+                .menu(&menu)
+                .tooltip("Ritual")
+                .on_menu_event(|app, event| match event.id().0.as_str() {
+                    "show" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                    "pause" => {
+                        if let Ok(store) = app.state::<AppState>().store.lock() {
+                            if let Ok(mut settings) = store.read_settings() {
+                                settings.paused = !settings.paused;
+                                if store.write_settings(&settings).is_ok() {
+                                    let _ = app.emit("settings-changed", settings);
+                                }
+                            }
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
             tauri::WebviewWindowBuilder::new(
                 app,
                 "search",
@@ -736,13 +718,34 @@ pub fn run() {
             .center()
             .visible(false)
             .build()?;
-            app.global_shortcut()
+            let mut warnings = Vec::new();
+            if let Err(error) = app
+                .global_shortcut()
                 .register(settings.capture_shortcut.as_str())
-                .map_err(|e| e.to_string())?;
-            app.global_shortcut()
+            {
+                warnings.push(format!("Capture shortcut unavailable: {error}"));
+            }
+            if let Err(error) = app
+                .global_shortcut()
                 .register(settings.search_shortcut.as_str())
-                .map_err(|e| e.to_string())?;
+            {
+                warnings.push(format!("Search shortcut unavailable: {error}"));
+            }
+            if !warnings.is_empty() {
+                *app.state::<AppState>()
+                    .shortcut_warning
+                    .lock()
+                    .map_err(|e| e.to_string())? = Some(warnings.join(" · "));
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             capture_window,
@@ -754,6 +757,7 @@ pub fn run() {
             delete_capture,
             search,
             get_settings,
+            shortcut_warning,
             save_settings,
             list_notes,
             read_note,

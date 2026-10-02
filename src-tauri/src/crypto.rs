@@ -185,4 +185,19 @@ mod tests {
         assert!(Crypto::load_or_create(dir.path()).is_err());
         assert!(!dir.path().join("archive.key.dpapi").exists());
     }
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_protects_and_reopens_archive_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Crypto::load_or_create(dir.path()).unwrap();
+        let sealed = first.seal(b"persisted capture", b"test").unwrap();
+        let second = Crypto::load_or_create(dir.path()).unwrap();
+        assert_eq!(second.open(&sealed, b"test").unwrap(), b"persisted capture");
+        assert_ne!(
+            std::fs::read(dir.path().join("archive.key.dpapi"))
+                .unwrap()
+                .len(),
+            32
+        );
+    }
 }

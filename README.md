@@ -16,11 +16,14 @@ For an installer: `npm run tauri build`. On Windows, the app uses WebView2 throu
 ## First run
 
 1. Open **Settings**, choose an existing Markdown vault, and set app permissions. Unknown apps default to **Ask**.
+   If Windows has already claimed a shortcut, Ritual stays open and shows a banner so you can change it.
 2. Press `Ctrl+Shift+Space` while another window is active. Review and save the capture. The capture shortcut can be changed in Settings.
 3. Use `Ctrl+Alt+Space` for global search, or search from the main app. Choose **All**, **Recall**, or **Knowledge**.
    Search also accepts `app:edge`, `before:2026-10-03`, and `after:2026-10-01` filters.
 4. Open a capture in Inbox, annotate it, and promote or link it to a note.
 5. Today shows captures in time order. `Daily/YYYY-MM-DD.md` in the vault contains a generated ledger section.
+
+Closing the main window leaves Ritual in the system tray so its global shortcuts keep working. The tray menu can reopen the window, pause or resume capture, or quit.
 
 Region capture is available from the app toolbar. Drag across the preview of the foreground window and save the selection. The selection is cropped before it enters the archive.
 
@@ -30,6 +33,7 @@ Region capture is available from the app toolbar. Drag across the preview of the
 - `src-tauri/src/crypto.rs`: AES-256-GCM file encryption; the archive key is wrapped with Windows DPAPI. Startup fails if protection fails. There is no plaintext archive mode.
 - `src-tauri/src/store.rs`: encrypted records, PNG blobs, derivatives, settings, and search index. The search index is decrypted only in memory. It is rebuilt from encrypted records and derivatives after mutations.
 - `src-tauri/src/knowledge.rs`: existing Markdown vault access, note writing, and deterministic daily ledger projection.
+- `src-tauri/src/export.rs`: portable, user-requested plaintext export with a manifest written last.
 - `src-tauri/src/lib.rs`: typed commands and capture workflow.
 - `src/`: React interface.
 

@@ -21,6 +21,7 @@ export const api = {
   search: (query: string, scope: string) =>
     invoke<SearchHit[]>("search", { query, scope }),
   settings: () => invoke<Settings>("get_settings"),
+  shortcutWarning: () => invoke<string | null>("shortcut_warning"),
   saveSettings: (settings: Settings) =>
     invoke<void>("save_settings", { settings }),
   listNotes: () => invoke<Note[]>("list_notes"),

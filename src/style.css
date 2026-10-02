@@ -885,3 +885,13 @@ button:disabled {
   background: #5a965f45;
   box-shadow: 0 0 0 1px #315d42;
 }
+.shortcut-warning {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid #e9d3a9;
+  background: #fff2d7;
+  color: #805519;
+  padding: 9px 20px;
+  text-align: left;
+  font-size: 12px;
+}

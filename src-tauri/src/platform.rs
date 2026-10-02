@@ -113,7 +113,12 @@ mod windows_capture {
         }
         let width = (rect.right - rect.left).max(0) as u32;
         let height = (rect.bottom - rect.top).max(0) as u32;
-        if width == 0 || height == 0 || width > 16000 || height > 16000 {
+        if width == 0
+            || height == 0
+            || width > 16000
+            || height > 16000
+            || (width as u64) * (height as u64) > 50_000_000
+        {
             return Err("Invalid active window size".into());
         }
         let mut title = [0u16; 1024];
