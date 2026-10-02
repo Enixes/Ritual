@@ -485,6 +485,12 @@ fn delete_capture(id: String, app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn search(query: String, scope: String, state: State<AppState>) -> Result<Vec<SearchHit>, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
+    search_store(&store, &query, &scope)
+}
+fn search_store(store: &store::Store, query: &str, scope: &str) -> Result<Vec<SearchHit>, String> {
+    if !["All", "Recall", "Knowledge"].contains(&scope) {
+        return Err("Invalid search scope".into());
+    }
     let mut words = Vec::new();
     let mut app_filter = None;
     let mut before = None;
@@ -544,7 +550,7 @@ fn search(query: String, scope: String, state: State<AppState>) -> Result<Vec<Se
         }
     }
     if scope != "Recall" && app_filter.is_none() && store.read_settings()?.vault.is_some() {
-        let mut notes = knowledge::search_notes(&store, &text_query)?;
+        let mut notes = knowledge::search_notes(store, &text_query)?;
         notes.retain(|n| {
             let day = n.timestamp.get(..10).unwrap_or("");
             !before.as_ref().is_some_and(|v| day >= v.as_str())
@@ -666,13 +672,16 @@ fn promote_capture(
 #[tauri::command]
 fn link_capture(id: String, path: String, state: State<AppState>) -> Result<(), String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
-    let note = knowledge::read_note(&store, &path)?;
-    let mut record = store.read_record(&id)?;
+    link_capture_in_store(&store, &id, &path)
+}
+fn link_capture_in_store(store: &store::Store, id: &str, path: &str) -> Result<(), String> {
+    let note = knowledge::read_note(store, path)?;
+    let mut record = store.read_record(id)?;
     let link = format!("[[ritual:capture:{}]]", id);
     if !note.content.contains(&link) {
-        knowledge::save_note(&store, &path, &(note.content + "\n\n" + &link + "\n"))?;
+        knowledge::save_note(store, path, &(note.content + "\n\n" + &link + "\n"))?;
     }
-    record.linked_note = Some(path);
+    record.linked_note = Some(path.into());
     store.update_record(&record)
 }
 #[tauri::command]
@@ -947,4 +956,90 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("Ritual failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recall_knowledge_filters_and_existing_note_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::Store::test(dir.path().join("archive"));
+        let vault = dir.path().join("vault");
+        std::fs::create_dir(&vault).unwrap();
+        let mut settings = store.read_settings().unwrap();
+        settings.vault = Some(vault.to_string_lossy().into_owned());
+        store.write_settings(&settings).unwrap();
+        let record = CaptureRecord {
+            schema_version: 1,
+            id: "capture1".into(),
+            captured_at: "2026-10-02T10:00:00+05:30".into(),
+            timezone: "+05:30".into(),
+            application: "Editor".into(),
+            executable: "C:\\Editor\\editor.exe".into(),
+            window_title: "Chronicle error".into(),
+            capture_type: "window".into(),
+            bounds: model::Bounds {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+            mime: "image/png".into(),
+            plaintext_sha256: "hash".into(),
+            annotation: String::new(),
+            linked_note: None,
+            created_with: "0.1.0".into(),
+        };
+        store
+            .commit_capture(&record, b"png", Some("maxBloatFactor"))
+            .unwrap();
+        knowledge::save_note(&store, "Ideas.md", "# Chronicle notes\n").unwrap();
+        let all = search_store(&store, "Chronicle", "All").unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|hit| hit.kind == "capture"));
+        assert!(all.iter().any(|hit| hit.kind == "note"));
+        assert_eq!(
+            search_store(&store, "Chronicle", "Recall").unwrap().len(),
+            1
+        );
+        assert_eq!(
+            search_store(&store, "Chronicle", "Knowledge")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(search_store(&store, "maxBloat", "Recall").unwrap().len(), 1);
+        assert_eq!(search_store(&store, "app:editor", "All").unwrap().len(), 1);
+        assert_eq!(
+            search_store(&store, "before:2026-10-03", "Recall")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(search_store(&store, "after:2026-10-02", "Recall")
+            .unwrap()
+            .is_empty());
+        assert!(search_store(&store, "Chronicle", "Invalid").is_err());
+
+        link_capture_in_store(&store, "capture1", "Ideas.md").unwrap();
+        link_capture_in_store(&store, "capture1", "Ideas.md").unwrap();
+        assert_eq!(
+            store
+                .read_record("capture1")
+                .unwrap()
+                .linked_note
+                .as_deref(),
+            Some("Ideas.md")
+        );
+        assert_eq!(
+            knowledge::read_note(&store, "Ideas.md")
+                .unwrap()
+                .content
+                .matches("[[ritual:capture:capture1]]")
+                .count(),
+            1
+        );
+    }
 }
