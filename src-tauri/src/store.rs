@@ -2,11 +2,26 @@ use crate::{
     crypto::Crypto,
     model::{CaptureRecord, DerivedArtifact, Settings},
 };
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
+
+#[derive(Serialize, Deserialize)]
+struct SearchIndex {
+    schema_version: u32,
+    all_ids: Vec<String>,
+    postings: BTreeMap<String, Vec<String>>,
+}
+
+fn search_terms(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
 
 pub struct Store {
     pub root: PathBuf,
@@ -205,7 +220,8 @@ impl Store {
         self.rebuild_index()
     }
     pub fn rebuild_index(&self) -> Result<(), String> {
-        let mut entries = Vec::new();
+        let mut all_ids = Vec::new();
+        let mut postings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for record in self.list_records()? {
             let mut text = format!(
                 "{} {} {} {}",
@@ -215,24 +231,55 @@ impl Store {
                 text.push(' ');
                 text.push_str(&d.text);
             }
-            entries.push((record.id, text));
+            for term in search_terms(&text) {
+                postings.entry(term).or_default().insert(record.id.clone());
+            }
+            all_ids.push(record.id);
         }
-        self.write_json(&self.root.join("search.enc"), &entries)
+        let index = SearchIndex {
+            schema_version: 1,
+            all_ids,
+            postings: postings
+                .into_iter()
+                .map(|(term, ids)| (term, ids.into_iter().collect()))
+                .collect(),
+        };
+        self.write_json(&self.root.join("search.enc"), &index)
     }
     pub fn search_ids(&self, query: &str) -> Result<Vec<String>, String> {
         let index = self.root.join("search.enc");
         if !index.exists() {
             self.rebuild_index()?;
         }
-        let entries: Vec<(String, String)> = self.read_json(&index)?;
-        let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-        Ok(entries
+        let index: SearchIndex = self.read_json(&index)?;
+        if index.schema_version != 1 {
+            return Err("Unsupported search index version".into());
+        }
+        let terms = search_terms(query);
+        if terms.is_empty() {
+            return Ok(index.all_ids);
+        }
+        let mut matches: Option<BTreeSet<String>> = None;
+        for term in terms {
+            let matching_ids: BTreeSet<String> = index
+                .postings
+                .range(term.clone()..)
+                .take_while(|(word, _)| word.starts_with(&term))
+                .flat_map(|(_, ids)| ids.iter().cloned())
+                .collect();
+            matches = Some(match matches {
+                Some(previous) => previous.intersection(&matching_ids).cloned().collect(),
+                None => matching_ids,
+            });
+            if matches.as_ref().is_some_and(BTreeSet::is_empty) {
+                return Ok(Vec::new());
+            }
+        }
+        let matches = matches.unwrap_or_default();
+        Ok(index
+            .all_ids
             .into_iter()
-            .filter(|(_, text)| {
-                let haystack = text.to_lowercase();
-                terms.iter().all(|term| haystack.contains(term))
-            })
-            .map(|(id, _)| id)
+            .filter(|id| matches.contains(id))
             .collect())
     }
     pub fn read_settings(&self) -> Result<Settings, String> {
@@ -304,6 +351,8 @@ mod tests {
             })
             .unwrap();
         assert_eq!(store.search_ids("chronicle").unwrap(), vec!["c1"]);
+        assert_eq!(store.search_ids("chronic err").unwrap(), vec!["c1"]);
+        assert!(store.search_ids("chronix").unwrap().is_empty());
         assert_eq!(store.search_ids("OCRonlyphrase").unwrap(), vec!["c1"]);
         assert_eq!(store.read_media("c1").unwrap(), b"fakepng");
         for path in [

@@ -31,7 +31,7 @@ Region capture is available from the app toolbar. Drag across the preview of the
 
 - `src-tauri/src/platform.rs`: Windows foreground window screenshot and bounded best-effort UI Automation text.
 - `src-tauri/src/crypto.rs`: AES-256-GCM file encryption; the archive key is wrapped with Windows DPAPI. Startup fails if protection fails. There is no plaintext archive mode.
-- `src-tauri/src/store.rs`: encrypted records, PNG blobs, derivatives, settings, and search index. The search index is decrypted only in memory. It is rebuilt from encrypted records and derivatives after mutations.
+- `src-tauri/src/store.rs`: encrypted records, PNG blobs, derivatives, settings, and a token index with prefix search. The index is decrypted only in memory and rebuilt from encrypted records and derivatives after mutations.
 - `src-tauri/src/knowledge.rs`: existing Markdown vault access, note writing, and deterministic daily ledger projection.
 - `src-tauri/src/export.rs`: portable, user-requested plaintext export with a manifest written last.
 - `src-tauri/src/lib.rs`: typed commands and capture workflow.

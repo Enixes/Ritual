@@ -1055,7 +1055,10 @@ export function SearchOverlay() {
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    input.current?.focus();
+    const focusInput = () => input.current?.focus();
+    focusInput();
+    window.addEventListener("focus", focusInput);
+    return () => window.removeEventListener("focus", focusInput);
   }, []);
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -1072,7 +1075,7 @@ export function SearchOverlay() {
         void api.hideOverlay();
         setQuery("");
       }
-      if (event.key === "Enter" && hits[0])
+      if (event.key === "Enter" && hits[0] && document.activeElement === input.current)
         void api.openOverlayResult(hits[0].kind, hits[0].id);
     };
     window.addEventListener("keydown", onKey);

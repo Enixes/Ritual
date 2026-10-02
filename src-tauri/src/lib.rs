@@ -188,11 +188,7 @@ fn commit_raw(app: &tauri::AppHandle, raw: platform::RawCapture) -> Result<Captu
         .notification()
         .builder()
         .title("Ritual captured")
-        .body(format!(
-            "{} · {}",
-            outcome.application.as_deref().unwrap_or(""),
-            outcome.window_title.as_deref().unwrap_or("")
-        ))
+        .body("Capture saved locally")
         .show();
     let _ = app.emit("capture-committed", &outcome);
     Ok(outcome)
@@ -650,7 +646,7 @@ pub fn run() {
                                         .notification()
                                         .builder()
                                         .title("Ritual could not capture")
-                                        .body(error)
+                                        .body("Open Ritual for details")
                                         .show();
                                 }
                             });
