@@ -49,9 +49,20 @@ export function App() {
   const [pending, setPending] = useState<CaptureOutcome | null>(null);
   const [selection, setSelection] = useState<Bounds | null>(null);
   const [notice, setNotice] = useState("");
+  const [captureToast, setCaptureToast] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+  const [focusAnnotationId, setFocusAnnotationId] = useState<string | null>(
+    null,
+  );
   const searchRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
+  const selectedCaptureIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedCaptureIdRef.current = selectedCapture?.record.id ?? null;
+  }, [selectedCapture?.record.id]);
 
   const refresh = useCallback(async () => {
     try {
@@ -79,11 +90,22 @@ export function App() {
         setSelection(null);
       }),
       listen<CaptureOutcome>("capture-committed", (e) => {
-        setNotice(`Captured ${e.payload.application ?? "window"}`);
+        if (e.payload.id) {
+          setCaptureToast({
+            id: e.payload.id,
+            title: e.payload.application ?? "window",
+          });
+        }
         void refresh();
       }),
-      listen<string>("capture-enriched", () => {
+      listen<string>("capture-enriched", (e) => {
         void refresh();
+        if (selectedCaptureIdRef.current === e.payload) {
+          void api
+            .getCapture(e.payload)
+            .then(setSelectedCapture)
+            .catch((error) => setNotice(errorText(error)));
+        }
       }),
       listen("open-search", () => setSearchOpen(true)),
       listen<Settings>("settings-changed", (e) => setSettings(e.payload)),
@@ -138,6 +160,11 @@ export function App() {
       return () => window.clearTimeout(id);
     }
   }, [notice]);
+  useEffect(() => {
+    if (!captureToast) return;
+    const id = window.setTimeout(() => setCaptureToast(null), 15000);
+    return () => window.clearTimeout(id);
+  }, [captureToast]);
 
   const today = useMemo(
     () => records.filter((r) => r.captured_at.slice(0, 10) === localDate()),
@@ -159,9 +186,10 @@ export function App() {
       setNotice(errorText(e));
     }
   };
-  const showCapture = async (id: string) => {
+  const showCapture = async (id: string, annotate = false) => {
     try {
       setSelectedCapture(await api.getCapture(id));
+      setFocusAnnotationId(annotate ? id : null);
       setSelectedNote(null);
       setSearchOpen(false);
     } catch (e) {
@@ -478,6 +506,9 @@ export function App() {
               <CaptureInspector
                 detail={selectedCapture}
                 notes={notes}
+                focusAnnotation={
+                  focusAnnotationId === selectedCapture.record.id
+                }
                 onAnnotate={async (annotation) => {
                   await api.annotate(selectedCapture.record.id, annotation);
                   await showCapture(selectedCapture.record.id);
@@ -575,6 +606,56 @@ export function App() {
         <div className="toast" role="status">
           {notice}
           <button onClick={() => setNotice("")}>×</button>
+        </div>
+      )}
+      {captureToast && (
+        <div className="toast capture-toast" role="status">
+          <span>Captured {captureToast.title}</span>
+          <div className="capture-toast-actions">
+            <button
+              onClick={() => {
+                void showCapture(captureToast.id);
+                setCaptureToast(null);
+              }}
+            >
+              Open
+            </button>
+            <button
+              onClick={() => {
+                void showCapture(captureToast.id, true);
+                setCaptureToast(null);
+              }}
+            >
+              Annotate
+            </button>
+            <button
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "Delete this capture, image, extracted text, and search entries?",
+                  )
+                )
+                  return;
+                void api
+                  .deleteCapture(captureToast.id)
+                  .then(async () => {
+                    if (selectedCaptureIdRef.current === captureToast.id)
+                      setSelectedCapture(null);
+                    setCaptureToast(null);
+                    await refresh();
+                  })
+                  .catch((error) => setNotice(errorText(error)));
+              }}
+            >
+              Delete
+            </button>
+            <button
+              aria-label="Dismiss capture message"
+              onClick={() => setCaptureToast(null)}
+            >
+              ×
+            </button>
+          </div>
         </div>
       )}
       {searchOpen && (
@@ -826,6 +907,7 @@ export function App() {
 function CaptureInspector({
   detail,
   notes,
+  focusAnnotation,
   onAnnotate,
   onDelete,
   onPromote,
@@ -834,6 +916,7 @@ function CaptureInspector({
 }: {
   detail: CaptureDetail;
   notes: Note[];
+  focusAnnotation: boolean;
   onAnnotate: (value: string) => Promise<void>;
   onDelete: () => Promise<void>;
   onPromote: (title: string) => Promise<void>;
@@ -841,10 +924,20 @@ function CaptureInspector({
   onOpenNote: (path: string) => void;
 }) {
   const [annotation, setAnnotation] = useState(detail.record.annotation);
+  const annotationRef = useRef<HTMLTextAreaElement>(null);
   useEffect(
     () => setAnnotation(detail.record.annotation),
     [detail.record.id, detail.record.annotation],
   );
+  useEffect(() => {
+    if (focusAnnotation) {
+      annotationRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+      annotationRef.current?.focus();
+    }
+  }, [focusAnnotation, detail.record.id]);
   const promote = () => {
     const title = window.prompt(
       "New note title",
@@ -915,6 +1008,7 @@ function CaptureInspector({
       <div className="section">
         <h3>Your annotation</h3>
         <textarea
+          ref={annotationRef}
           value={annotation}
           onChange={(e) => setAnnotation(e.target.value)}
           placeholder="Why did this matter?"

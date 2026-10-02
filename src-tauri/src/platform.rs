@@ -129,7 +129,7 @@ mod windows_capture {
         unsafe {
             GetWindowThreadProcessId(hwnd, &mut pid);
         }
-        let executable = process_path(pid);
+        let executable = process_path(pid)?;
         let application = std::path::Path::new(&executable)
             .file_name()
             .and_then(|s| s.to_str())
@@ -161,12 +161,15 @@ mod windows_capture {
         unsafe {
             GetWindowThreadProcessId(hwnd, &mut pid);
         }
-        Ok(process_path(pid))
+        process_path(pid)
     }
-    fn process_path(pid: u32) -> String {
+    fn process_path(pid: u32) -> Result<String, String> {
+        if pid == 0 {
+            return Err("Cannot identify active application".into());
+        }
         let handle = unsafe { OpenProcess(0x1000, 0, pid) };
         if handle.is_null() {
-            return "Unknown executable".into();
+            return Err("Cannot identify active application".into());
         }
         let mut name = [0u16; 2048];
         let mut len = name.len() as u32;
@@ -175,9 +178,9 @@ mod windows_capture {
             CloseHandle(handle);
         }
         if ok == 0 {
-            "Unknown executable".into()
+            Err("Cannot identify active application".into())
         } else {
-            String::from_utf16_lossy(&name[..len as usize])
+            Ok(String::from_utf16_lossy(&name[..len as usize]))
         }
     }
     fn screenshot(x: i32, y: i32, width: u32, height: u32) -> Result<Vec<u8>, String> {
@@ -189,6 +192,12 @@ mod windows_capture {
         let bitmap = unsafe { CreateCompatibleBitmap(screen, width as i32, height as i32) };
         if memory.is_null() || bitmap.is_null() {
             unsafe {
+                if !bitmap.is_null() {
+                    DeleteObject(bitmap);
+                }
+                if !memory.is_null() {
+                    DeleteDC(memory);
+                }
                 ReleaseDC(std::ptr::null_mut(), screen);
             }
             return Err("Cannot allocate screenshot".into());

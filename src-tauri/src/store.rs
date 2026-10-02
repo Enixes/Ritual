@@ -105,6 +105,9 @@ impl Store {
         self.rebuild_index()
     }
     pub fn write_derivative(&self, derivative: &DerivedArtifact) -> Result<(), String> {
+        if !self.record_path(&derivative.capture_id)?.exists() {
+            return Err("Capture not found".into());
+        }
         self.write_json(
             &self.derivative_path(&derivative.capture_id, &derivative.kind)?,
             derivative,
@@ -320,6 +323,18 @@ mod tests {
         assert!(store.search_ids("OCRonlyphrase").unwrap().is_empty());
         assert!(store.list_records().unwrap().is_empty());
         assert!(!dir.path().join("media/c1.enc").exists());
+        assert!(store
+            .write_derivative(&DerivedArtifact {
+                schema_version: 1,
+                capture_id: "c1".into(),
+                kind: "ocr_text".into(),
+                extractor: "test".into(),
+                extractor_version: "1".into(),
+                created_at: "2026-10-02T10:02:00Z".into(),
+                text: "late OCR".into(),
+            })
+            .is_err());
+        assert!(!dir.path().join("derivatives/c1-ocr_text.enc").exists());
     }
 
     #[test]

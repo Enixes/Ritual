@@ -47,6 +47,8 @@ DPAPI does not protect against malware already running as the same Windows user.
 
 UI Automation is bounded and best effort. Password elements are skipped where UIA marks them as such. Some apps expose no useful text. Tesseract OCR runs asynchronously when installed locally and available on `PATH`; the current installer does not bundle it. Capture succeeds if OCR is unavailable.
 
+Ritual refuses a capture when Windows cannot identify the foreground executable, because it cannot apply that app's Allow/Ask/Deny policy reliably.
+
 ## Test
 
 ```powershell
