@@ -4,6 +4,7 @@ use crate::{
 };
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 use walkdir::WalkDir;
@@ -42,6 +43,24 @@ fn checked_note(root: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err("Note escapes vault".into());
     }
     Ok(path)
+}
+fn atomic_note_write(path: &Path, content: &str) -> Result<(), String> {
+    let temp = path.with_extension(format!("md.tmp.{}", uuid::Uuid::now_v7()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| e.to_string())?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        fs::rename(&temp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 pub fn list_notes(store: &Store) -> Result<Vec<Note>, String> {
     let root = vault_path(store)?;
@@ -117,9 +136,7 @@ pub fn save_note(store: &Store, path: &str, content: &str) -> Result<Note, Strin
     {
         return Err("Note escapes vault".into());
     }
-    let temp = checked.with_extension("md.tmp");
-    fs::write(&temp, content).map_err(|e| e.to_string())?;
-    fs::rename(temp, &checked).map_err(|e| e.to_string())?;
+    atomic_note_write(&checked, content)?;
     read_note(store, path)
 }
 pub fn promote(store: &Store, record: &CaptureRecord, title: &str) -> Result<Note, String> {
@@ -219,9 +236,7 @@ pub fn write_daily_note(store: &Store, date: &str) -> Result<(), String> {
         ),
         _ => format!("{}{}{}", existing.trim_end(), "\n\n", projection),
     };
-    let temp = path.with_extension("md.tmp");
-    fs::write(&temp, updated).map_err(|e| e.to_string())?;
-    fs::rename(temp, path).map_err(|e| e.to_string())
+    atomic_note_write(&path, &updated)
 }
 
 #[cfg(test)]
