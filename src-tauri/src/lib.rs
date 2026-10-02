@@ -1,0 +1,770 @@
+mod crypto;
+mod knowledge;
+mod model;
+mod platform;
+mod store;
+
+use base64::Engine;
+use chrono::{Local, Utc};
+use model::{CaptureDetail, CaptureRecord, DerivedArtifact, SearchHit, Settings};
+use sha2::{Digest, Sha256};
+use std::str::FromStr;
+use std::{
+    fs,
+    io::{Read, Write},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tauri::{Emitter, Manager, State};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
+
+struct AppState {
+    store: Mutex<store::Store>,
+    pending: Mutex<Option<platform::RawCapture>>,
+    capture_in_progress: AtomicBool,
+}
+struct CaptureGuard<'a>(&'a AtomicBool);
+impl Drop for CaptureGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(serde::Serialize)]
+struct CaptureOutcome {
+    status: String,
+    id: Option<String>,
+    preview: Option<String>,
+    application: Option<String>,
+    window_title: Option<String>,
+}
+
+fn failure(message: &str) -> CaptureOutcome {
+    CaptureOutcome {
+        status: message.into(),
+        id: None,
+        preview: None,
+        application: None,
+        window_title: None,
+    }
+}
+fn preview(raw: &platform::RawCapture, status: &str) -> CaptureOutcome {
+    CaptureOutcome {
+        status: status.into(),
+        id: None,
+        preview: Some(format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&raw.png)
+        )),
+        application: Some(raw.application.clone()),
+        window_title: Some(raw.window_title.clone()),
+    }
+}
+fn start_capture(app: &tauri::AppHandle, region: bool) -> Result<CaptureOutcome, String> {
+    let state = app.state::<AppState>();
+    if state
+        .capture_in_progress
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(failure("in-progress"));
+    }
+    let _guard = CaptureGuard(&state.capture_in_progress);
+    if state.pending.lock().map_err(|e| e.to_string())?.is_some() {
+        return Ok(failure("pending"));
+    }
+    let settings = state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .read_settings()?;
+    if settings.paused {
+        return Ok(failure("paused"));
+    }
+    let executable = platform::foreground_executable()?.to_lowercase();
+    if settings
+        .app_policies
+        .get(&executable)
+        .is_some_and(|policy| policy == "deny")
+    {
+        return Ok(failure("denied"));
+    }
+    let raw = platform::active_window()?;
+    let policy = settings
+        .app_policies
+        .get(&raw.executable.to_lowercase())
+        .map(String::as_str)
+        .unwrap_or("ask");
+    if policy == "deny" {
+        return Ok(failure("denied"));
+    }
+    if region || policy == "ask" {
+        let outcome = preview(&raw, if region { "select-region" } else { "ask" });
+        *state.pending.lock().map_err(|e| e.to_string())? = Some(raw);
+        app.emit("capture-pending", &outcome)
+            .map_err(|e| e.to_string())?;
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        return Ok(outcome);
+    }
+    commit_raw(app, raw)
+}
+fn commit_raw(app: &tauri::AppHandle, raw: platform::RawCapture) -> Result<CaptureOutcome, String> {
+    let state = app.state::<AppState>();
+    let settings = state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .read_settings()?;
+    if settings.paused {
+        return Ok(failure("paused"));
+    }
+    if settings
+        .app_policies
+        .get(&raw.executable.to_lowercase())
+        .is_some_and(|policy| policy == "deny")
+    {
+        return Ok(failure("denied"));
+    }
+    let now = Local::now();
+    let id = uuid::Uuid::now_v7().to_string();
+    let hash = format!("{:x}", Sha256::digest(&raw.png));
+    let record = CaptureRecord {
+        schema_version: 1,
+        id: id.clone(),
+        captured_at: now.to_rfc3339(),
+        timezone: now.format("%:z").to_string(),
+        application: raw.application.clone(),
+        executable: raw.executable.clone(),
+        window_title: raw.window_title.clone(),
+        capture_type: raw.capture_type,
+        bounds: raw.bounds,
+        mime: "image/png".into(),
+        plaintext_sha256: hash,
+        annotation: String::new(),
+        linked_note: None,
+        created_with: env!("CARGO_PKG_VERSION").into(),
+    };
+    {
+        let store = state.store.lock().map_err(|e| e.to_string())?;
+        let latest = store.read_settings()?;
+        if latest.paused {
+            return Ok(failure("paused"));
+        }
+        if latest
+            .app_policies
+            .get(&record.executable.to_lowercase())
+            .is_some_and(|policy| policy == "deny")
+        {
+            return Ok(failure("denied"));
+        }
+        store.commit_capture(&record, &raw.png, raw.uia_text.as_deref())?;
+        knowledge::write_daily_note(&store, &record.captured_at[..10])?;
+    }
+    spawn_ocr(app.clone(), id.clone(), raw.png);
+    let outcome = CaptureOutcome {
+        status: "committed".into(),
+        id: Some(id),
+        preview: None,
+        application: Some(raw.application),
+        window_title: Some(raw.window_title),
+    };
+    let _ = app
+        .notification()
+        .builder()
+        .title("Ritual captured")
+        .body(format!(
+            "{} · {}",
+            outcome.application.as_deref().unwrap_or(""),
+            outcome.window_title.as_deref().unwrap_or("")
+        ))
+        .show();
+    let _ = app.emit("capture-committed", &outcome);
+    Ok(outcome)
+}
+fn spawn_ocr(app: tauri::AppHandle, id: String, png: Vec<u8>) {
+    std::thread::spawn(move || {
+        if let Ok(text) = tesseract_memory(&png) {
+            if text.trim().is_empty() {
+                return;
+            }
+            let derivative = DerivedArtifact {
+                schema_version: 1,
+                capture_id: id.clone(),
+                kind: "ocr_text".into(),
+                extractor: "Tesseract OCR".into(),
+                extractor_version: "5".into(),
+                created_at: Utc::now().to_rfc3339(),
+                text,
+            };
+            if let Ok(store) = app.state::<AppState>().store.lock() {
+                if store.read_record(&id).is_ok() {
+                    let _ = store.write_derivative(&derivative);
+                }
+            }
+            let _ = app.emit("capture-enriched", id);
+        }
+    });
+}
+fn tesseract_memory(png: &[u8]) -> Result<String, String> {
+    let mut child = Command::new("tesseract")
+        .args(["stdin", "stdout", "-l", "eng"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("OCR input unavailable")?;
+    let input = png.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&input));
+    let mut stdout = child.stdout.take().ok_or("OCR output unavailable")?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if bytes.len() < 1_000_000 {
+                bytes.extend_from_slice(&chunk[..n.min(1_000_000 - bytes.len())]);
+            }
+        }
+        bytes
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if child.try_wait().map_err(|e| e.to_string())?.is_some() {
+            let status = child.wait().map_err(|e| e.to_string())?;
+            writer
+                .join()
+                .map_err(|_| "OCR input failed")?
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err("OCR failed".into());
+            }
+            let output = reader.join().map_err(|_| "OCR output failed")?;
+            return Ok(String::from_utf8_lossy(&output).into_owned());
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            return Err("OCR timed out".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[tauri::command]
+fn capture_window(app: tauri::AppHandle) -> Result<CaptureOutcome, String> {
+    capture_from_ui(&app, false)
+}
+#[tauri::command]
+fn capture_region(app: tauri::AppHandle) -> Result<CaptureOutcome, String> {
+    capture_from_ui(&app, true)
+}
+fn capture_from_ui(app: &tauri::AppHandle, region: bool) -> Result<CaptureOutcome, String> {
+    let window = app.get_webview_window("main");
+    if let Some(window) = &window {
+        window.hide().map_err(|e| e.to_string())?;
+    }
+    std::thread::sleep(Duration::from_millis(250));
+    let outcome = start_capture(app, region);
+    if let Some(window) = window {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    outcome
+}
+#[tauri::command]
+fn finish_capture(
+    app: tauri::AppHandle,
+    allow: bool,
+    region: Option<model::Bounds>,
+) -> Result<CaptureOutcome, String> {
+    let state = app.state::<AppState>();
+    let mut raw = state
+        .pending
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take()
+        .ok_or("No pending capture")?;
+    if !allow {
+        return Ok(failure("cancelled"));
+    }
+    let settings = state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .read_settings()?;
+    if settings.paused {
+        return Ok(failure("paused"));
+    }
+    if settings
+        .app_policies
+        .get(&raw.executable.to_lowercase())
+        .is_some_and(|policy| policy == "deny")
+    {
+        return Ok(failure("denied"));
+    }
+    if let Some(bounds) = region {
+        let image = image::load_from_memory(&raw.png).map_err(|e| e.to_string())?;
+        if bounds.width == 0
+            || bounds.height == 0
+            || bounds.x < 0
+            || bounds.y < 0
+            || bounds.x as u32 + bounds.width > image.width()
+            || bounds.y as u32 + bounds.height > image.height()
+        {
+            return Err("Invalid region".into());
+        }
+        let cropped = image.crop_imm(
+            bounds.x as u32,
+            bounds.y as u32,
+            bounds.width,
+            bounds.height,
+        );
+        let mut png = Vec::new();
+        cropped
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        raw.png = png;
+        raw.bounds.x += bounds.x;
+        raw.bounds.y += bounds.y;
+        raw.bounds.width = bounds.width;
+        raw.bounds.height = bounds.height;
+        raw.capture_type = "region".into();
+        raw.uia_text = None;
+    }
+    commit_raw(&app, raw)
+}
+#[tauri::command]
+fn list_captures(state: State<AppState>) -> Result<Vec<CaptureRecord>, String> {
+    state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .list_records()
+}
+#[tauri::command]
+fn get_capture(id: String, state: State<AppState>) -> Result<CaptureDetail, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(CaptureDetail {
+        record: store.read_record(&id)?,
+        screenshot_data_url: format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(store.read_media(&id)?)
+        ),
+        derivatives: store.derivatives(&id)?,
+    })
+}
+#[tauri::command]
+fn annotate_capture(id: String, annotation: String, state: State<AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let mut record = store.read_record(&id)?;
+    record.annotation = annotation;
+    store.update_record(&record)?;
+    knowledge::write_daily_note(&store, &record.captured_at[..10])
+}
+#[tauri::command]
+fn delete_capture(id: String, state: State<AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let record = store.read_record(&id)?;
+    store.delete_capture(&id)?;
+    knowledge::write_daily_note(&store, &record.captured_at[..10])
+}
+#[tauri::command]
+fn search(query: String, scope: String, state: State<AppState>) -> Result<Vec<SearchHit>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let mut words = Vec::new();
+    let mut app_filter = None;
+    let mut before = None;
+    let mut after = None;
+    for word in query.split_whitespace() {
+        if let Some(value) = word.strip_prefix("app:") {
+            app_filter = Some(value.to_lowercase());
+        } else if let Some(value) = word.strip_prefix("before:") {
+            before = Some(value.to_string());
+        } else if let Some(value) = word.strip_prefix("after:") {
+            after = Some(value.to_string());
+        } else {
+            words.push(word);
+        }
+    }
+    let text_query = words.join(" ");
+    let mut hits = Vec::new();
+    if scope != "Knowledge" {
+        for id in store.search_ids(&text_query)? {
+            let r = store.read_record(&id)?;
+            if app_filter.as_ref().is_some_and(|v| {
+                !r.application.to_lowercase().contains(v)
+                    && !r.executable.to_lowercase().contains(v)
+            }) {
+                continue;
+            }
+            if before
+                .as_ref()
+                .is_some_and(|v| &r.captured_at[..10] >= v.as_str())
+            {
+                continue;
+            }
+            if after
+                .as_ref()
+                .is_some_and(|v| &r.captured_at[..10] <= v.as_str())
+            {
+                continue;
+            }
+            let extracted = store
+                .derivatives(&id)?
+                .into_iter()
+                .map(|d| d.text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            hits.push(SearchHit {
+                kind: "capture".into(),
+                id,
+                title: format!("{} — {}", r.application, r.window_title),
+                subtitle: format!("Recall · {}", r.captured_at),
+                snippet: if r.annotation.is_empty() {
+                    extracted.chars().take(180).collect()
+                } else {
+                    r.annotation
+                },
+                timestamp: r.captured_at,
+            });
+        }
+    }
+    if scope != "Recall" && app_filter.is_none() && store.read_settings()?.vault.is_some() {
+        let mut notes = knowledge::search_notes(&store, &text_query)?;
+        notes.retain(|n| {
+            let day = n.timestamp.get(..10).unwrap_or("");
+            !before.as_ref().is_some_and(|v| day >= v.as_str())
+                && !after.as_ref().is_some_and(|v| day <= v.as_str())
+        });
+        hits.extend(notes);
+    }
+    hits.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    Ok(hits)
+}
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Result<Settings, String> {
+    state
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .read_settings()
+}
+#[tauri::command]
+fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
+    for policy in settings.app_policies.values() {
+        if !["allow", "ask", "deny"].contains(&policy.as_str()) {
+            return Err("Invalid app policy".into());
+        }
+    }
+    if let Some(vault) = &settings.vault {
+        if !PathBuf::from(vault).is_dir() {
+            return Err("Vault folder is unavailable".into());
+        }
+    }
+    let capture = tauri_plugin_global_shortcut::Shortcut::from_str(&settings.capture_shortcut)
+        .map_err(|e| e.to_string())?;
+    let search = tauri_plugin_global_shortcut::Shortcut::from_str(&settings.search_shortcut)
+        .map_err(|e| e.to_string())?;
+    if capture == search {
+        return Err("Capture and search shortcuts must differ".into());
+    }
+    let state = app.state::<AppState>();
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let previous = store.read_settings()?;
+    drop(store);
+    app.global_shortcut()
+        .unregister_all()
+        .map_err(|e| e.to_string())?;
+    let result = app
+        .global_shortcut()
+        .register(capture)
+        .and_then(|_| app.global_shortcut().register(search));
+    if let Err(error) = result {
+        let _ = app.global_shortcut().unregister_all();
+        let _ = app
+            .global_shortcut()
+            .register(previous.capture_shortcut.as_str());
+        let _ = app
+            .global_shortcut()
+            .register(previous.search_shortcut.as_str());
+        return Err(error.to_string());
+    }
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    if let Err(error) = store.write_settings(&settings) {
+        let _ = app.global_shortcut().unregister_all();
+        let _ = app
+            .global_shortcut()
+            .register(previous.capture_shortcut.as_str());
+        let _ = app
+            .global_shortcut()
+            .register(previous.search_shortcut.as_str());
+        return Err(error);
+    }
+    if settings.vault.is_some() {
+        let dates: std::collections::BTreeSet<String> = store
+            .list_records()?
+            .into_iter()
+            .map(|r| r.captured_at[..10].to_string())
+            .collect();
+        for date in dates {
+            knowledge::write_daily_note(&store, &date)?;
+        }
+    }
+    Ok(())
+}
+#[tauri::command]
+fn list_notes(state: State<AppState>) -> Result<Vec<model::Note>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    knowledge::list_notes(&store)
+}
+#[tauri::command]
+fn read_note(path: String, state: State<AppState>) -> Result<model::Note, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    knowledge::read_note(&store, &path)
+}
+#[tauri::command]
+fn save_note(path: String, content: String, state: State<AppState>) -> Result<model::Note, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    knowledge::save_note(&store, &path, &content)
+}
+#[tauri::command]
+fn promote_capture(
+    id: String,
+    title: String,
+    state: State<AppState>,
+) -> Result<model::Note, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let mut record = store.read_record(&id)?;
+    let note = knowledge::promote(&store, &record, &title)?;
+    record.linked_note = Some(note.path.clone());
+    store.update_record(&record)?;
+    Ok(note)
+}
+#[tauri::command]
+fn link_capture(id: String, path: String, state: State<AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let note = knowledge::read_note(&store, &path)?;
+    let mut record = store.read_record(&id)?;
+    let link = format!("[[ritual:capture:{}]]", id);
+    if !note.content.contains(&link) {
+        knowledge::save_note(&store, &path, &(note.content + "\n\n" + &link + "\n"))?;
+    }
+    record.linked_note = Some(path);
+    store.update_record(&record)
+}
+#[tauri::command]
+fn day_ledger(date: String, state: State<AppState>) -> Result<String, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    knowledge::project_day(&store, &date)
+}
+#[tauri::command]
+fn hide_search_overlay(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("search") {
+        window.hide().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+#[tauri::command]
+fn open_overlay_result(app: tauri::AppHandle, kind: String, id: String) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("search") {
+        window.hide().map_err(|e| e.to_string())?;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+    }
+    app.emit(
+        if kind == "capture" {
+            "open-capture"
+        } else {
+            "open-note"
+        },
+        id,
+    )
+    .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn export_archive(destination: String, state: State<AppState>) -> Result<String, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    let target = PathBuf::from(destination);
+    if target.exists() {
+        return Err("Choose a new, empty export folder".into());
+    }
+    let parent = target
+        .parent()
+        .ok_or("Invalid export folder")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let target = parent.join(target.file_name().ok_or("Invalid export folder")?);
+    let archive_root = store.root.canonicalize().map_err(|e| e.to_string())?;
+    if target.starts_with(&archive_root) {
+        return Err("Export must be outside the encrypted archive".into());
+    }
+    let vault = store.read_settings()?.vault;
+    if let Some(vault) = &vault {
+        let vault_root = PathBuf::from(vault)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if target.starts_with(vault_root) {
+            return Err("Export must be outside the Markdown vault".into());
+        }
+    }
+    let notes = if vault.is_some() {
+        knowledge::list_notes(&store)?
+    } else {
+        Vec::new()
+    };
+    fs::create_dir(&target).map_err(|e| e.to_string())?;
+    for folder in ["records", "media", "derivatives", "notes"] {
+        fs::create_dir(target.join(folder)).map_err(|e| e.to_string())?;
+    }
+    let records = store.list_records()?;
+    for record in &records {
+        fs::write(
+            target.join("records").join(format!("{}.json", record.id)),
+            serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            target.join("media").join(format!("{}.png", record.id)),
+            store.read_media(&record.id)?,
+        )
+        .map_err(|e| e.to_string())?;
+        for d in store.derivatives(&record.id)? {
+            fs::write(
+                target
+                    .join("derivatives")
+                    .join(format!("{}-{}.json", record.id, d.kind)),
+                serde_json::to_vec_pretty(&d).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if vault.is_some() {
+        for note in notes {
+            let path = target.join("notes").join(&note.path);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(path, note.content).map_err(|e| e.to_string())?;
+        }
+    }
+    let manifest = serde_json::json!({"format":"ritual-export","schema_version":1,"created_at":Utc::now().to_rfc3339(),"capture_count":records.len(),"encryption":"none; user-requested plaintext export"});
+    fs::write(
+        target.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state != ShortcutState::Pressed {
+                        return;
+                    }
+                    let settings = app
+                        .state::<AppState>()
+                        .store
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.read_settings().ok());
+                    if let Some(settings) = settings {
+                        if tauri_plugin_global_shortcut::Shortcut::from_str(
+                            &settings.capture_shortcut,
+                        )
+                        .ok()
+                        .as_ref()
+                            == Some(shortcut)
+                        {
+                            let handle = app.clone();
+                            std::thread::spawn(move || {
+                                let _ = start_capture(&handle, false);
+                            });
+                        }
+                        if tauri_plugin_global_shortcut::Shortcut::from_str(
+                            &settings.search_shortcut,
+                        )
+                        .ok()
+                        .as_ref()
+                            == Some(shortcut)
+                        {
+                            if let Some(window) = app.get_webview_window("search") {
+                                let _ = window.show();
+                                let _ = window.set_focus();
+                            }
+                        }
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+            let store = store::Store::open(root).map_err(|e| e.to_string())?;
+            let settings = store.read_settings().map_err(|e| e.to_string())?;
+            app.manage(AppState {
+                store: Mutex::new(store),
+                pending: Mutex::new(None),
+                capture_in_progress: AtomicBool::new(false),
+            });
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "search",
+                tauri::WebviewUrl::App("index.html?overlay=1".into()),
+            )
+            .title("Search Ritual")
+            .inner_size(640.0, 480.0)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .center()
+            .visible(false)
+            .build()?;
+            app.global_shortcut()
+                .register(settings.capture_shortcut.as_str())
+                .map_err(|e| e.to_string())?;
+            app.global_shortcut()
+                .register(settings.search_shortcut.as_str())
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            capture_window,
+            capture_region,
+            finish_capture,
+            list_captures,
+            get_capture,
+            annotate_capture,
+            delete_capture,
+            search,
+            get_settings,
+            save_settings,
+            list_notes,
+            read_note,
+            save_note,
+            promote_capture,
+            link_capture,
+            day_ledger,
+            hide_search_overlay,
+            open_overlay_result,
+            export_archive
+        ])
+        .run(tauri::generate_context!())
+        .expect("Ritual failed to start");
+}
