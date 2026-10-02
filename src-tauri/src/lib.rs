@@ -630,17 +630,28 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
             .register(previous.search_shortcut.as_str());
         return Err(error);
     }
+    let mut ledger_errors = Vec::new();
     if settings.vault.is_some() {
-        let dates: std::collections::BTreeSet<String> = store
-            .list_records()?
-            .into_iter()
-            .map(|r| r.captured_at[..10].to_string())
-            .collect();
-        for date in dates {
-            knowledge::write_daily_note(&store, &date)?;
+        match store.list_records() {
+            Ok(records) => {
+                let dates: std::collections::BTreeSet<String> = records
+                    .into_iter()
+                    .map(|r| r.captured_at[..10].to_string())
+                    .collect();
+                for date in dates {
+                    if let Err(error) = knowledge::write_daily_note(&store, &date) {
+                        ledger_errors.push(format!("{date}: {error}"));
+                    }
+                }
+            }
+            Err(error) => ledger_errors.push(error),
         }
     }
+    drop(store);
     *state.shortcut_warning.lock().map_err(|e| e.to_string())? = None;
+    if !ledger_errors.is_empty() {
+        let _ = app.emit("ledger-error", ledger_errors.join("; "));
+    }
     Ok(())
 }
 #[tauri::command]
