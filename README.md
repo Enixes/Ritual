@@ -2,6 +2,8 @@
 
 Ritual is a Linux-first, local personal context ledger and Markdown companion. Capture the active window, find the evidence later, and promote it into a note in an existing vault. macOS and Windows are planned after the Linux release.
 
+Ritual's source code is licensed under [MPL-2.0](LICENSE). Third-party dependencies retain their own licenses.
+
 ## Linux support and build
 
 The tested Linux capture backends are **X11** and **Hyprland Wayland**. On X11, Ritual uses EWMH window identity and ImageMagick `import`; on Hyprland it uses `hyprctl` and `grim`. Other Wayland desktops use AT-SPI to identify the active executable and require a Screenshot portal that advertises the version 3 **Active Window** target. Ritual refuses capture if either capability is missing or the active window changes. The current GNOME and KDE portal backends have not been verified with this target, so their Wayland capture remains a release gap. In a Wayland session, Ritual prefers a native Wayland window even when GTK defaults to X11. Wayland shortcuts use the desktop's GlobalShortcuts portal and may require its permission prompt. X11 shortcuts use Tauri's global shortcut plugin.
