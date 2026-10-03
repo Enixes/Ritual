@@ -66,9 +66,15 @@ pub struct Note {
 pub struct Settings {
     pub paused: bool,
     pub capture_shortcut: String,
+    #[serde(default = "default_region_shortcut")]
+    pub region_shortcut: String,
     pub search_shortcut: String,
     pub vault: Option<String>,
     pub app_policies: std::collections::BTreeMap<String, String>,
+}
+
+fn default_region_shortcut() -> String {
+    "Ctrl+Shift+R".into()
 }
 
 impl Default for Settings {
@@ -76,9 +82,22 @@ impl Default for Settings {
         Self {
             paused: false,
             capture_shortcut: "Ctrl+Shift+Space".into(),
+            region_shortcut: default_region_shortcut(),
             search_shortcut: "Ctrl+Alt+Space".into(),
             vault: None,
             app_policies: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Settings;
+
+    #[test]
+    fn existing_settings_gain_region_shortcut() {
+        let existing = r#"{"paused":false,"capture_shortcut":"Ctrl+Shift+Space","search_shortcut":"Ctrl+Alt+Space","vault":null,"app_policies":{}}"#;
+        let settings: Settings = serde_json::from_str(existing).unwrap();
+        assert_eq!(settings.region_shortcut, "Ctrl+Shift+R");
     }
 }

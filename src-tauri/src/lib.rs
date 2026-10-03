@@ -32,11 +32,16 @@ use tauri_plugin_notification::NotificationExt;
 
 struct AppState {
     store: Mutex<store::Store>,
-    pending: Mutex<Option<platform::RawCapture>>,
+    pending: Mutex<Option<PendingCapture>>,
     capture_in_progress: AtomicBool,
     shortcut_warning: Mutex<Option<String>>,
     latest_toast: Mutex<Option<CaptureOutcome>>,
     shortcut_generation: AtomicU64,
+}
+
+struct PendingCapture {
+    raw: platform::RawCapture,
+    region_required: bool,
 }
 #[derive(serde::Serialize)]
 struct ArchiveStatus {
@@ -176,7 +181,10 @@ fn start_capture(app: &tauri::AppHandle, region: bool) -> Result<CaptureOutcome,
     }
     if region || decision == CaptureDecision::Ask {
         let outcome = preview(&raw, if region { "select-region" } else { "ask" });
-        *state.pending.lock().map_err(|e| e.to_string())? = Some(raw);
+        *state.pending.lock().map_err(|e| e.to_string())? = Some(PendingCapture {
+            raw,
+            region_required: region,
+        });
         if let Err(error) = app.emit("capture-pending", &outcome) {
             *state.pending.lock().map_err(|e| e.to_string())? = None;
             return Err(error.to_string());
@@ -437,7 +445,7 @@ fn finish_capture(
     region: Option<model::Bounds>,
 ) -> Result<CaptureOutcome, String> {
     let state = app.state::<AppState>();
-    let mut raw = state
+    let pending = state
         .pending
         .lock()
         .map_err(|e| e.to_string())?
@@ -446,6 +454,10 @@ fn finish_capture(
     if !allow {
         return Ok(failure("cancelled"));
     }
+    if pending.region_required && region.is_none() {
+        return Err("Select a region before saving".into());
+    }
+    let mut raw = pending.raw;
     let settings = state
         .store
         .lock()
@@ -644,10 +656,12 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
     }
     let capture = tauri_plugin_global_shortcut::Shortcut::from_str(&settings.capture_shortcut)
         .map_err(|e| e.to_string())?;
+    let region = tauri_plugin_global_shortcut::Shortcut::from_str(&settings.region_shortcut)
+        .map_err(|e| e.to_string())?;
     let search = tauri_plugin_global_shortcut::Shortcut::from_str(&settings.search_shortcut)
         .map_err(|e| e.to_string())?;
-    if capture == search {
-        return Err("Capture and search shortcuts must differ".into());
+    if capture == region || capture == search || region == search {
+        return Err("Capture, region, and search shortcuts must differ".into());
     }
     #[cfg(target_os = "linux")]
     if uses_wayland_portal() {
@@ -664,12 +678,16 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
         let result = app
             .global_shortcut()
             .register(capture)
+            .and_then(|_| app.global_shortcut().register(region))
             .and_then(|_| app.global_shortcut().register(search));
         if let Err(error) = result {
             let _ = app.global_shortcut().unregister_all();
             let _ = app
                 .global_shortcut()
                 .register(previous.capture_shortcut.as_str());
+            let _ = app
+                .global_shortcut()
+                .register(previous.region_shortcut.as_str());
             let _ = app
                 .global_shortcut()
                 .register(previous.search_shortcut.as_str());
@@ -683,6 +701,9 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
             let _ = app
                 .global_shortcut()
                 .register(previous.capture_shortcut.as_str());
+            let _ = app
+                .global_shortcut()
+                .register(previous.region_shortcut.as_str());
             let _ = app
                 .global_shortcut()
                 .register(previous.search_shortcut.as_str());
@@ -744,6 +765,12 @@ fn register_shortcuts(app: &tauri::AppHandle, settings: &Settings) -> Vec<String
     }
     if let Err(error) = app
         .global_shortcut()
+        .register(settings.region_shortcut.as_str())
+    {
+        warnings.push(format!("Region shortcut unavailable: {error}"));
+    }
+    if let Err(error) = app
+        .global_shortcut()
         .register(settings.search_shortcut.as_str())
     {
         warnings.push(format!("Search shortcut unavailable: {error}"));
@@ -790,6 +817,7 @@ mod wayland_shortcuts {
 
     pub fn validate(settings: &Settings) -> Result<(), String> {
         portal_trigger(&settings.capture_shortcut)?;
+        portal_trigger(&settings.region_shortcut)?;
         portal_trigger(&settings.search_shortcut)?;
         Ok(())
     }
@@ -821,6 +849,7 @@ mod wayland_shortcuts {
         generation: u64,
     ) -> Result<(), String> {
         let capture_trigger = portal_trigger(&settings.capture_shortcut)?;
+        let region_trigger = portal_trigger(&settings.region_shortcut)?;
         let search_trigger = portal_trigger(&settings.search_shortcut)?;
         let portal = GlobalShortcuts::new().await.map_err(|e| e.to_string())?;
         let session = portal
@@ -830,6 +859,8 @@ mod wayland_shortcuts {
         let shortcuts = [
             NewShortcut::new("capture", "Capture active window")
                 .preferred_trigger(Some(capture_trigger.as_str())),
+            NewShortcut::new("region", "Select a region to capture")
+                .preferred_trigger(Some(region_trigger.as_str())),
             NewShortcut::new("search", "Search Ritual")
                 .preferred_trigger(Some(search_trigger.as_str())),
         ];
@@ -838,7 +869,7 @@ mod wayland_shortcuts {
             .await
             .map_err(|e| e.to_string())?;
         let bound = request.response().map_err(|e| e.to_string())?;
-        if !["capture", "search"].iter().all(|id| {
+        if !["capture", "region", "search"].iter().all(|id| {
             bound
                 .shortcuts()
                 .iter()
@@ -877,6 +908,14 @@ mod wayland_shortcuts {
                     let handle = app.clone();
                     std::thread::spawn(move || {
                         if let Err(error) = start_capture(&handle, false) {
+                            let _ = handle.emit("capture-failed", error);
+                        }
+                    });
+                }
+                Ok(Some(event)) if event.shortcut_id() == "region" => {
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        if let Err(error) = start_capture(&handle, true) {
                             let _ = handle.emit("capture-failed", error);
                         }
                     });
@@ -1080,6 +1119,26 @@ pub fn run() {
                                         .notification()
                                         .builder()
                                         .title("Ritual could not capture")
+                                        .body("Open Ritual for details")
+                                        .show();
+                                }
+                            });
+                        }
+                        if tauri_plugin_global_shortcut::Shortcut::from_str(
+                            &settings.region_shortcut,
+                        )
+                        .ok()
+                        .as_ref()
+                            == Some(shortcut)
+                        {
+                            let handle = app.clone();
+                            std::thread::spawn(move || {
+                                if let Err(error) = start_capture(&handle, true) {
+                                    let _ = handle.emit("capture-failed", &error);
+                                    let _ = handle
+                                        .notification()
+                                        .builder()
+                                        .title("Ritual could not select a region")
                                         .body("Open Ritual for details")
                                         .show();
                                 }

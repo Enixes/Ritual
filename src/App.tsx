@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
+import { moveRegion } from "./selection";
 import type {
   ArchiveStatus,
   Bounds,
@@ -32,7 +33,9 @@ const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 export function App() {
-  const [archiveStatus, setArchiveStatus] = useState<ArchiveStatus | null>(null);
+  const [archiveStatus, setArchiveStatus] = useState<ArchiveStatus | null>(
+    null,
+  );
   const [passphrase, setPassphrase] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [unlocking, setUnlocking] = useState(false);
@@ -49,16 +52,25 @@ export function App() {
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<Scope>("All");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [activeHit, setActiveHit] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [ocrStatus, setOcrStatus] = useState("Checking local OCR…");
   const [pending, setPending] = useState<CaptureOutcome | null>(null);
   const [selection, setSelection] = useState<Bounds | null>(null);
+  const [previewSize, setPreviewSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
   const [notice, setNotice] = useState("");
   const [focusAnnotationId, setFocusAnnotationId] = useState<string | null>(
     null,
   );
   const searchRef = useRef<HTMLInputElement>(null);
+  const captureModalRef = useRef<HTMLDivElement>(null);
+  const settingsModalRef = useRef<HTMLDivElement>(null);
+  const helpModalRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const selectedCaptureIdRef = useRef<string | null>(null);
@@ -96,6 +108,7 @@ export function App() {
       listen<CaptureOutcome>("capture-pending", (e) => {
         setPending(e.payload);
         setSelection(null);
+        setPreviewSize(null);
       }),
       listen<CaptureOutcome>("capture-committed", () => void refresh()),
       listen<string>("capture-deleted", (e) => {
@@ -141,6 +154,16 @@ export function App() {
     if (searchOpen) searchRef.current?.focus();
   }, [searchOpen]);
   useEffect(() => {
+    if (pending) captureModalRef.current?.focus();
+  }, [pending]);
+  useEffect(() => {
+    if (settingsOpen) settingsModalRef.current?.focus();
+  }, [settingsOpen]);
+  useEffect(() => {
+    if (helpOpen) helpModalRef.current?.focus();
+  }, [helpOpen]);
+  useEffect(() => setActiveHit(0), [query, scope]);
+  useEffect(() => {
     if (!settingsOpen) return;
     let active = true;
     void api
@@ -157,33 +180,22 @@ export function App() {
   }, [settingsOpen]);
   useEffect(() => {
     if (!searchOpen) return;
+    let active = true;
     const timer = window.setTimeout(() => {
       void api
         .search(query, scope)
-        .then(setHits)
-        .catch((e) => setNotice(errorText(e)));
+        .then((results) => {
+          if (active) setHits(results);
+        })
+        .catch((e) => {
+          if (active) setNotice(errorText(e));
+        });
     }, 120);
-    return () => window.clearTimeout(timer);
-  }, [query, scope, searchOpen, records, notes]);
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setSearchOpen(false);
-        if (pending) {
-          void api.finishCapture(false).catch((e) => setNotice(errorText(e)));
-        }
-        setPending(null);
-        setSelection(null);
-        setSettingsOpen(false);
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setSearchOpen(true);
-      }
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pending]);
+  }, [query, scope, searchOpen, records, notes]);
   useEffect(() => {
     if (notice) {
       const id = window.setTimeout(() => setNotice(""), 5000);
@@ -202,9 +214,11 @@ export function App() {
       const result = region
         ? await api.captureRegion()
         : await api.captureWindow();
-      if (result.status === "ask" || result.status === "select-region")
+      if (result.status === "ask" || result.status === "select-region") {
         setPending(result);
-      else if (result.status !== "committed")
+        setSelection(null);
+        setPreviewSize(null);
+      } else if (result.status !== "committed")
         setNotice(`Capture ${result.status}`);
       else await refresh();
     } catch (e) {
@@ -266,12 +280,18 @@ export function App() {
       );
       setPending(null);
       setSelection(null);
+      setPreviewSize(null);
       if (result.status === "committed") await refresh();
     } catch (e) {
       setNotice(errorText(e));
       setPending(null);
       setSelection(null);
+      setPreviewSize(null);
     }
+  };
+  const moveSelection = (key: string, resize: boolean) => {
+    const next = moveRegion(selection, previewSize, key, resize);
+    if (next) setSelection(next);
   };
   const selectPoint = (event: React.PointerEvent<HTMLImageElement>) => {
     const image = imageRef.current;
@@ -395,6 +415,114 @@ export function App() {
     }
   };
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      const editable =
+        event.target instanceof HTMLElement &&
+        (event.target.isContentEditable ||
+          ["INPUT", "TEXTAREA", "SELECT"].includes(event.target.tagName));
+      if (event.key === "Escape") {
+        if (pending) {
+          void api.finishCapture(false).catch((e) => setNotice(errorText(e)));
+          setPending(null);
+          setSelection(null);
+          setPreviewSize(null);
+        } else if (searchOpen) setSearchOpen(false);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (helpOpen) setHelpOpen(false);
+        return;
+      }
+      if (!archiveStatus || archiveStatus.locked) return;
+      if (pending) {
+        if (
+          pending.status === "select-region" &&
+          event.key.startsWith("Arrow")
+        ) {
+          event.preventDefault();
+          moveSelection(event.key, event.shiftKey);
+        } else if (
+          event.key === "Enter" &&
+          !editable &&
+          !(event.target instanceof HTMLButtonElement)
+        ) {
+          event.preventDefault();
+          if (
+            pending.status !== "select-region" ||
+            (selection && selection.width && selection.height)
+          )
+            void decideCapture(true);
+        }
+        return;
+      }
+      if (settingsOpen || helpOpen) return;
+      if ((event.ctrlKey || event.metaKey) && key === "k") {
+        event.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (searchOpen) {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          setActiveHit((index) =>
+            Math.max(
+              0,
+              Math.min(
+                hits.length - 1,
+                index + (event.key === "ArrowDown" ? 1 : -1),
+              ),
+            ),
+          );
+        } else if (
+          event.key === "Enter" &&
+          !(event.target instanceof HTMLButtonElement) &&
+          hits[activeHit]
+        ) {
+          event.preventDefault();
+          onSearchHit(hits[activeHit]);
+        }
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && key === "s" && selectedNote) {
+        event.preventDefault();
+        void saveCurrentNote();
+        return;
+      }
+      if (editable || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (key === "?") setHelpOpen(true);
+      else if (key === "/") setSearchOpen(true);
+      else if (key === "1" || key === "2" || key === "3") {
+        setView((["Today", "Inbox", "Notes"] as View[])[Number(key) - 1]);
+        setSelectedCapture(null);
+        setSelectedNote(null);
+      } else if (key === "c") void invokeCapture(false);
+      else if (key === "r") void invokeCapture(true);
+      else if (key === "n" && view === "Notes") void createNote();
+      else if (key === "j" || key === "k") {
+        const list =
+          view === "Notes"
+            ? notes.map((note) => note.path)
+            : items.map((record) => record.id);
+        const current =
+          view === "Notes" ? selectedNote?.path : selectedCapture?.record.id;
+        const next = Math.max(
+          0,
+          Math.min(
+            list.length - 1,
+            list.indexOf(current ?? "") + (key === "j" ? 1 : -1),
+          ),
+        );
+        if (list[next]) {
+          event.preventDefault();
+          if (view === "Notes") void showNote(list[next]);
+          else void showCapture(list[next]);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   if (!archiveStatus || archiveStatus.locked) {
     return (
       <div className="unlock-shell">
@@ -407,7 +535,11 @@ export function App() {
         >
           <span className="welcome-mark">◌</span>
           <div className="eyebrow">PRIVATE ARCHIVE</div>
-          <h1>{archiveStatus?.needs_setup ? "Create your archive" : "Unlock Ritual"}</h1>
+          <h1>
+            {archiveStatus?.needs_setup
+              ? "Create your archive"
+              : "Unlock Ritual"}
+          </h1>
           <p>
             {archiveStatus?.needs_setup
               ? "Choose a passphrase to encrypt your local captures and search history. You will need it each time Ritual starts."
@@ -420,13 +552,19 @@ export function App() {
                 id="archive-passphrase"
                 type="password"
                 autoFocus
-                autoComplete={archiveStatus.needs_setup ? "new-password" : "current-password"}
+                autoComplete={
+                  archiveStatus.needs_setup
+                    ? "new-password"
+                    : "current-password"
+                }
                 value={passphrase}
                 onChange={(event) => setPassphrase(event.target.value)}
               />
               {archiveStatus.needs_setup && (
                 <>
-                  <label htmlFor="archive-confirmation">Confirm passphrase</label>
+                  <label htmlFor="archive-confirmation">
+                    Confirm passphrase
+                  </label>
                   <input
                     id="archive-confirmation"
                     type="password"
@@ -436,7 +574,11 @@ export function App() {
                   />
                 </>
               )}
-              <button className="primary" type="submit" disabled={unlocking || !passphrase}>
+              <button
+                className="primary"
+                type="submit"
+                disabled={unlocking || !passphrase}
+              >
                 {unlocking
                   ? "Unlocking…"
                   : archiveStatus.needs_setup
@@ -445,7 +587,11 @@ export function App() {
               </button>
             </>
           )}
-          {notice && <p className="unlock-error" role="alert">{notice}</p>}
+          {notice && (
+            <p className="unlock-error" role="alert">
+              {notice}
+            </p>
+          )}
         </form>
       </div>
     );
@@ -477,17 +623,31 @@ export function App() {
               </span>
               {name}
               {name === "Inbox" && <em>{inbox.length}</em>}
+              <kbd>{name === "Today" ? "1" : name === "Inbox" ? "2" : "3"}</kbd>
             </button>
           ))}
         </nav>
         <button className="sidebar-search" onClick={() => setSearchOpen(true)}>
           ⌕ <span>Search everything</span>
-          <kbd>Ctrl K</kbd>
+          <kbd>/</kbd>
         </button>
         <div className="sidebar-bottom">
           <span className={`status-dot ${settings?.paused ? "paused" : ""}`} />
           {settings?.paused ? "Capture paused" : "Local & private"}
-          <button onClick={() => setSettingsOpen(true)}>⚙</button>
+          <button
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            onClick={() => setHelpOpen(true)}
+          >
+            ?
+          </button>
+          <button
+            aria-label="Settings"
+            title="Settings"
+            onClick={() => setSettingsOpen(true)}
+          >
+            ⚙
+          </button>
         </div>
       </aside>
       <main className="main">
@@ -497,13 +657,13 @@ export function App() {
           </div>
           <div className="top-actions">
             <button className="quiet" onClick={() => void invokeCapture(true)}>
-              Select region
+              Select region <kbd>R</kbd>
             </button>
             <button
               className="primary"
               onClick={() => void invokeCapture(false)}
             >
-              ＋ Capture window
+              ＋ Capture window <kbd>C</kbd>
             </button>
           </div>
         </header>
@@ -716,7 +876,12 @@ export function App() {
             if (e.target === e.currentTarget) setSearchOpen(false);
           }}
         >
-          <div className="search-modal">
+          <div
+            className="search-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Search Ritual"
+          >
             <div className="search-input">
               ⌕{" "}
               <input
@@ -739,9 +904,11 @@ export function App() {
               ))}
             </div>
             <div className="search-results">
-              {hits.map((hit) => (
+              {hits.map((hit, index) => (
                 <button
                   key={`${hit.kind}-${hit.id}`}
+                  className={index === activeHit ? "active-result" : ""}
+                  onMouseEnter={() => setActiveHit(index)}
                   onClick={() => onSearchHit(hit)}
                 >
                   <span className="result-kind">
@@ -762,44 +929,72 @@ export function App() {
                 </div>
               )}
             </div>
+            <div className="keyboard-hint">
+              ↑ ↓ navigate <span>↵ open</span> <span>Esc close</span>
+            </div>
           </div>
         </div>
       )}
       {pending && (
         <div className="modal-backdrop">
-          <div className="capture-modal">
+          <div
+            className="capture-modal"
+            ref={captureModalRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              pending.status === "ask"
+                ? "Capture permission"
+                : "Select capture region"
+            }
+          >
             <div className="eyebrow">
               {pending.status === "ask" ? "APP PERMISSION" : "SELECT REGION"}
             </div>
             <h2>
               {pending.status === "ask"
                 ? `Capture ${pending.application}?`
-                : "Drag over the area to keep"}
+                : "Select what matters"}
             </h2>
             <p>{pending.window_title}</p>
+            {pending.status === "select-region" && (
+              <p className="capture-instructions">
+                Drag to select · Arrows move · Shift + arrows resize · Enter
+                saves · Esc cancels
+              </p>
+            )}
             {pending.preview && (
               <div className="region-preview">
-                <img
-                  ref={imageRef}
-                  src={pending.preview}
-                  onPointerDown={onPointerDown}
-                  onPointerMove={onPointerMove}
-                  onPointerUp={onPointerUp}
-                  alt="Capture preview"
-                />
-                {pending.status === "select-region" &&
-                  selection &&
-                  imageRef.current && (
-                    <div
-                      className="region-selection"
-                      style={{
-                        left: `${(selection.x / imageRef.current.naturalWidth) * 100}%`,
-                        top: `${(selection.y / imageRef.current.naturalHeight) * 100}%`,
-                        width: `${(selection.width / imageRef.current.naturalWidth) * 100}%`,
-                        height: `${(selection.height / imageRef.current.naturalHeight) * 100}%`,
-                      }}
-                    />
-                  )}
+                <div className="region-canvas">
+                  <img
+                    ref={imageRef}
+                    src={pending.preview}
+                    onLoad={(event) =>
+                      setPreviewSize({
+                        width: event.currentTarget.naturalWidth,
+                        height: event.currentTarget.naturalHeight,
+                      })
+                    }
+                    onPointerDown={onPointerDown}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={onPointerUp}
+                    alt="Capture preview"
+                  />
+                  {pending.status === "select-region" &&
+                    selection &&
+                    imageRef.current && (
+                      <div
+                        className="region-selection"
+                        style={{
+                          left: `${(selection.x / imageRef.current.naturalWidth) * 100}%`,
+                          top: `${(selection.y / imageRef.current.naturalHeight) * 100}%`,
+                          width: `${(selection.width / imageRef.current.naturalWidth) * 100}%`,
+                          height: `${(selection.height / imageRef.current.naturalHeight) * 100}%`,
+                        }}
+                      />
+                    )}
+                </div>
               </div>
             )}
             {selection && (
@@ -836,7 +1031,14 @@ export function App() {
             if (e.target === e.currentTarget) setSettingsOpen(false);
           }}
         >
-          <div className="settings-modal">
+          <div
+            className="settings-modal"
+            ref={settingsModalRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Ritual settings"
+          >
             <div className="detail-heading">
               <div>
                 <div className="eyebrow">PREFERENCES</div>
@@ -889,6 +1091,18 @@ export function App() {
                 value={settings.capture_shortcut}
                 onChange={(e) =>
                   setSettings({ ...settings, capture_shortcut: e.target.value })
+                }
+                onBlur={() => void updateSettings(settings)}
+              />
+            </label>
+            <label className="setting-row">
+              <span>
+                <strong>Select region shortcut</strong>
+              </span>
+              <input
+                value={settings.region_shortcut}
+                onChange={(e) =>
+                  setSettings({ ...settings, region_shortcut: e.target.value })
                 }
                 onBlur={() => void updateSettings(settings)}
               />
@@ -965,6 +1179,49 @@ export function App() {
               </span>
               <button onClick={() => void doExport()}>Export…</button>
             </div>
+          </div>
+        </div>
+      )}
+      {helpOpen && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setHelpOpen(false);
+          }}
+        >
+          <div
+            className="help-modal"
+            ref={helpModalRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keyboard shortcuts"
+          >
+            <div className="eyebrow">KEYBOARD FIRST</div>
+            <h2>Move through Ritual</h2>
+            <div className="shortcut-grid">
+              <span>Today / Inbox / Notes</span>
+              <kbd>1 / 2 / 3</kbd>
+              <span>Next / previous item</span>
+              <kbd>J / K</kbd>
+              <span>Capture window</span>
+              <kbd>C</kbd>
+              <span>Select region</span>
+              <kbd>R</kbd>
+              <span>Search</span>
+              <kbd>/ or Ctrl K</kbd>
+              <span>Save note</span>
+              <kbd>Ctrl S</kbd>
+              <span>New note in Notes</span>
+              <kbd>N</kbd>
+              <span>Close dialog</span>
+              <kbd>Esc</kbd>
+            </div>
+            <p>
+              Global capture, region, and search shortcuts are configurable in
+              Settings.
+            </p>
+            <button onClick={() => setHelpOpen(false)}>Close</button>
           </div>
         </div>
       )}
@@ -1119,6 +1376,7 @@ export function SearchOverlay() {
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<Scope>("All");
   const [hits, setHits] = useState<SearchHit[]>([]);
+  const [activeHit, setActiveHit] = useState(0);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -1128,30 +1386,53 @@ export function SearchOverlay() {
     return () => window.removeEventListener("focus", focusInput);
   }, []);
   useEffect(() => {
+    let active = true;
     const timer = window.setTimeout(() => {
       void api
         .search(query, scope)
-        .then(setHits)
-        .catch((e) => setError(errorText(e)));
+        .then((results) => {
+          if (active) setHits(results);
+        })
+        .catch((e) => {
+          if (active) setError(errorText(e));
+        });
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
   }, [query, scope]);
+  useEffect(() => setActiveHit(0), [query, scope]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         void api.hideOverlay();
         setQuery("");
       }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveHit((index) =>
+          Math.max(
+            0,
+            Math.min(
+              hits.length - 1,
+              index + (event.key === "ArrowDown" ? 1 : -1),
+            ),
+          ),
+        );
+      }
       if (
         event.key === "Enter" &&
-        hits[0] &&
+        hits[activeHit] &&
         document.activeElement === input.current
-      )
-        void api.openOverlayResult(hits[0].kind, hits[0].id);
+      ) {
+        event.preventDefault();
+        void api.openOverlayResult(hits[activeHit].kind, hits[activeHit].id);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [hits]);
+  }, [hits, activeHit]);
   return (
     <div className="overlay-shell">
       <div className="search-input">
@@ -1176,9 +1457,11 @@ export function SearchOverlay() {
         ))}
       </div>
       <div className="search-results">
-        {hits.map((hit) => (
+        {hits.map((hit, index) => (
           <button
             key={`${hit.kind}-${hit.id}`}
+            className={index === activeHit ? "active-result" : ""}
+            onMouseEnter={() => setActiveHit(index)}
             onClick={() => void api.openOverlayResult(hit.kind, hit.id)}
           >
             <span className="result-kind">
@@ -1197,6 +1480,9 @@ export function SearchOverlay() {
               (query ? "No matches yet." : "Search your captures and notes.")}
           </div>
         )}
+      </div>
+      <div className="keyboard-hint">
+        ↑ ↓ navigate <span>↵ open</span> <span>Esc close</span>
       </div>
     </div>
   );

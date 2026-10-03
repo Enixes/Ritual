@@ -46,6 +46,7 @@ export type Note = {
 export type Settings = {
   paused: boolean;
   capture_shortcut: string;
+  region_shortcut: string;
   search_shortcut: string;
   vault: string | null;
   app_policies: Record<string, string>;

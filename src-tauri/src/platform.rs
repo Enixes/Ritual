@@ -369,6 +369,7 @@ mod linux_capture {
     use std::{
         fs,
         io::Read,
+        os::unix::fs::OpenOptionsExt,
         path::Path,
         process::{Command, Stdio},
         time::{Duration, Instant},
@@ -571,34 +572,31 @@ mod linux_capture {
         let path = parsed
             .to_file_path()
             .map_err(|_| "Screenshot portal did not return a local file")?;
-        if fs::symlink_metadata(&path)
-            .map_err(|_| "Screenshot portal file is unavailable")?
-            .file_type()
-            .is_symlink()
-        {
-            return Err("Screenshot portal file is a symbolic link".into());
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|_| "Cannot open screenshot portal file")?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "Screenshot portal file is unavailable")?;
+        if !metadata.is_file() {
+            return Err("Screenshot portal file is not a regular file".into());
         }
-        let metadata = fs::metadata(&path);
-        let mut png = Vec::new();
-        let read_result = (|| {
-            let metadata = metadata.map_err(|_| "Screenshot portal file is unavailable")?;
-            if !metadata.is_file() || metadata.len() > 100_000_000 {
-                return Err("Screenshot portal file is invalid or too large");
-            }
-            fs::File::open(&path)
-                .map_err(|_| "Cannot open screenshot portal file")?
-                .take(100_000_001)
-                .read_to_end(&mut png)
-                .map_err(|_| "Cannot read screenshot portal file")?;
-            if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-                return Err("Screenshot portal file is not a PNG image");
-            }
-            Ok::<(), &str>(())
-        })();
-        read_result?;
+        // Drop the portal's plaintext pathname before decoding or validating its bytes.
         fs::remove_file(&path).map_err(|_| "Cannot remove screenshot portal file")?;
+        if metadata.len() > 100_000_000 {
+            return Err("Screenshot portal file is too large".into());
+        }
+        let mut png = Vec::new();
+        file.take(100_000_001)
+            .read_to_end(&mut png)
+            .map_err(|_| "Cannot read screenshot portal file")?;
         if png.len() > 100_000_000 {
             return Err("Screenshot portal file is too large".into());
+        }
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err("Screenshot portal file is not a PNG image".into());
         }
         Ok(png)
     }
@@ -820,6 +818,23 @@ mod linux_capture {
             assert!(read_portal_file(uri.as_str()).is_err());
             assert!(original.exists());
             assert!(link.exists());
+        }
+
+        #[test]
+        fn portal_file_removes_invalid_and_oversized_plaintext() {
+            let temp = tempfile::tempdir().unwrap();
+            let invalid = temp.path().join("invalid.png");
+            fs::write(&invalid, b"not a screenshot").unwrap();
+            let uri = url::Url::from_file_path(&invalid).unwrap();
+            assert!(read_portal_file(uri.as_str()).is_err());
+            assert!(!invalid.exists());
+
+            let oversized = temp.path().join("oversized.png");
+            let file = fs::File::create(&oversized).unwrap();
+            file.set_len(100_000_001).unwrap();
+            let uri = url::Url::from_file_path(&oversized).unwrap();
+            assert!(read_portal_file(uri.as_str()).is_err());
+            assert!(!oversized.exists());
         }
     }
 }

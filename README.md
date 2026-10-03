@@ -4,9 +4,11 @@ Ritual is a Linux-first, local personal context ledger and Markdown companion. C
 
 Ritual's source code is licensed under [MPL-2.0](LICENSE). Third-party dependencies retain their own licenses.
 
+The keyboard-first interaction direction and evidence-backed question flow are described in [VISION.md](VISION.md).
+
 ## Linux support and build
 
-The tested Linux capture backends are **X11** and **Hyprland Wayland**. On X11, Ritual uses EWMH window identity and ImageMagick `import`; on Hyprland it uses `hyprctl` and `grim`. Other Wayland desktops use AT-SPI to identify the active executable and require a Screenshot portal that advertises the version 3 **Active Window** target. Ritual refuses capture if either capability is missing or the active window changes. The current GNOME and KDE portal backends have not been verified with this target, so their Wayland capture remains a release gap. In a Wayland session, Ritual prefers a native Wayland window even when GTK defaults to X11. Wayland shortcuts use the desktop's GlobalShortcuts portal and may require its permission prompt. X11 shortcuts use Tauri's global shortcut plugin.
+The tested Linux capture backends are **X11** and **Hyprland Wayland**. On X11, Ritual uses EWMH window identity and ImageMagick `import`; on Hyprland it uses `hyprctl` and `grim`. Other Wayland desktops use AT-SPI to identify the active executable and require a Screenshot portal that advertises the version 3 **Active Window** target. Ritual refuses capture if either capability is missing or the active window changes. The current [GNOME](https://github.com/GNOME/xdg-desktop-portal-gnome/blob/main/src/screenshot.c) and [KDE](https://github.com/KDE/xdg-desktop-portal-kde/blob/master/src/screenshot.h) screenshot backends implement version 2, so active-window capture on those Wayland desktops is a release gap. In a Wayland session, Ritual prefers a native Wayland window even when GTK defaults to X11. Wayland shortcuts use the desktop's GlobalShortcuts portal and may require its permission prompt. X11 shortcuts use Tauri's global shortcut plugin.
 
 Install Node.js 20+, stable Rust, the [Tauri 2 Linux prerequisites](https://v2.tauri.app/start/prerequisites/), and either ImageMagick (`import`) for X11 or `hyprctl` and `grim` for Hyprland. Portal-backed Wayland capture requires Python 3 with PyGObject/AT-SPI for active-window identity. Install Tesseract 5 for optional local OCR; AT-SPI text extraction is optional on X11 and Hyprland. The portal may ask for screenshot permission.
 
@@ -21,7 +23,7 @@ npm run tauri dev
 
 1. Create a passphrase of at least 12 characters. Ritual asks for it at every launch. There is no plaintext archive mode or password recovery; keep the passphrase safe.
 2. Open **Settings** and choose an existing Markdown vault. Unknown applications default to **Ask**. Set individual apps to Allow, Ask, or Deny as needed.
-3. Press `Ctrl+Shift+Space` while another window is active, review the preview, and save it. Region capture is available from the toolbar by dragging across the preview before saving.
+3. Press `Ctrl+Shift+Space` while another window is active, review the preview, and save it. Press `Ctrl+Shift+R` to select a region of that window: drag across the preview or adjust the highlighted selection with the arrow keys, then press Enter. Both shortcuts are configurable. Press `?` in the main app for its keyboard guide.
 4. Search from the main app or press `Ctrl+Alt+Space` for the global overlay. Use **All**, **Recall**, or **Knowledge**; `app:`, `before:`, and `after:` filters are supported.
 5. Open a capture in Inbox to annotate, link, or promote it into a Markdown note. Today lists captures in time order and projects them into `Daily/YYYY-MM-DD.md` in the vault.
 
