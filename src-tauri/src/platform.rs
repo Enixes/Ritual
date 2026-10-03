@@ -364,10 +364,12 @@ pub fn foreground_executable() -> Result<String, String> {
 #[cfg(target_os = "linux")]
 mod linux_capture {
     use super::*;
+    use ashpd::desktop::screenshot::{AvailableTargets, Screenshot, ScreenshotProxy};
     use serde::Deserialize;
     use std::{
         fs,
         io::Read,
+        path::Path,
         process::{Command, Stdio},
         time::{Duration, Instant},
     };
@@ -384,6 +386,17 @@ mod linux_capture {
         pid: u32,
         at: [i32; 2],
         size: [u32; 2],
+    }
+
+    #[derive(Deserialize)]
+    struct AtspiWindow {
+        pid: u32,
+        application: String,
+        title: String,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
     }
 
     struct WindowInfo {
@@ -488,6 +501,108 @@ mod linux_capture {
         })
     }
 
+    fn atspi_window() -> Result<WindowInfo, String> {
+        let output = command_output(
+            Command::new("python3")
+                .arg("-c")
+                .arg(include_str!("atspi_active.py")),
+            Duration::from_secs(3),
+            16_000,
+        )
+        .map_err(|_| "Cannot identify the active Wayland app through accessibility")?;
+        let window: AtspiWindow = serde_json::from_slice(&output)
+            .map_err(|_| "Cannot identify the active Wayland app through accessibility")?;
+        let bounds = checked_bounds(window.x, window.y, window.width, window.height)?;
+        let exe = executable(window.pid)?;
+        let application = if window.application.is_empty() {
+            Path::new(&exe)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Unknown app")
+                .to_string()
+        } else {
+            window.application
+        };
+        Ok(WindowInfo {
+            identity: format!("atspi:{}:{}", window.pid, window.title),
+            pid: window.pid,
+            application,
+            executable: exe,
+            title: window.title,
+            bounds,
+        })
+    }
+
+    fn portal_screenshot() -> Result<Vec<u8>, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let uri = runtime.block_on(async {
+            let portal = ScreenshotProxy::new().await.map_err(|e| e.to_string())?;
+            let targets = portal.available_targets().await.map_err(|_| {
+                "This Wayland screenshot portal cannot capture the active window".to_string()
+            })?;
+            if !targets.contains(AvailableTargets::ActiveWindow) {
+                return Err(
+                    "This Wayland screenshot portal cannot capture the active window".into(),
+                );
+            }
+            let request = Screenshot::request()
+                .target(AvailableTargets::ActiveWindow)
+                .interactive(false)
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok::<String, String>(
+                request
+                    .response()
+                    .map_err(|e| e.to_string())?
+                    .uri()
+                    .as_str()
+                    .into(),
+            )
+        })?;
+        read_portal_file(&uri)
+    }
+
+    fn read_portal_file(uri: &str) -> Result<Vec<u8>, String> {
+        let parsed = url::Url::parse(uri).map_err(|_| "Invalid screenshot portal URI")?;
+        let path = parsed
+            .to_file_path()
+            .map_err(|_| "Screenshot portal did not return a local file")?;
+        if fs::symlink_metadata(&path)
+            .map_err(|_| "Screenshot portal file is unavailable")?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("Screenshot portal file is a symbolic link".into());
+        }
+        let metadata = fs::metadata(&path);
+        let mut png = Vec::new();
+        let read_result = (|| {
+            let metadata = metadata.map_err(|_| "Screenshot portal file is unavailable")?;
+            if !metadata.is_file() || metadata.len() > 100_000_000 {
+                return Err("Screenshot portal file is invalid or too large");
+            }
+            fs::File::open(&path)
+                .map_err(|_| "Cannot open screenshot portal file")?
+                .take(100_000_001)
+                .read_to_end(&mut png)
+                .map_err(|_| "Cannot read screenshot portal file")?;
+            if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err("Screenshot portal file is not a PNG image");
+            }
+            Ok::<(), &str>(())
+        })();
+        read_result?;
+        fs::remove_file(&path).map_err(|_| "Cannot remove screenshot portal file")?;
+        if png.len() > 100_000_000 {
+            return Err("Screenshot portal file is too large".into());
+        }
+        Ok(png)
+    }
+
     fn x11_window() -> Result<WindowInfo, String> {
         let (connection, screen) = x11rb::connect(None).map_err(|e| e.to_string())?;
         let root = connection.setup().roots[screen].root;
@@ -590,7 +705,7 @@ mod linux_capture {
         if is_hyprland() {
             hypr_window()
         } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            Err("This Wayland compositor cannot provide the active app identity yet".into())
+            atspi_window()
         } else if std::env::var_os("DISPLAY").is_some() {
             x11_window()
         } else {
@@ -604,6 +719,7 @@ mod linux_capture {
 
     pub fn capture() -> Result<RawCapture, String> {
         let current = window()?;
+        let portal_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some() && !is_hyprland();
         let png = if is_hyprland() {
             let geometry = format!(
                 "{},{} {}x{}",
@@ -614,6 +730,8 @@ mod linux_capture {
                 Duration::from_secs(10),
                 100_000_000,
             )?
+        } else if portal_wayland {
+            portal_screenshot()?
         } else {
             command_output(
                 Command::new("import").args(["-window", &current.identity, "png:-"]),
@@ -621,8 +739,19 @@ mod linux_capture {
                 100_000_000,
             )?
         };
-        let image = image::load_from_memory(&png).map_err(|_| "Screenshot is not a valid image")?;
-        if image.width() != current.bounds.width || image.height() != current.bounds.height {
+        let reader = image::ImageReader::new(std::io::Cursor::new(&png))
+            .with_guessed_format()
+            .map_err(|_| "Screenshot is not a valid image")?;
+        if reader.format() != Some(image::ImageFormat::Png) {
+            return Err("Screenshot is not a PNG image".into());
+        }
+        let (image_width, image_height) = reader
+            .into_dimensions()
+            .map_err(|_| "Screenshot is not a valid image")?;
+        checked_bounds(0, 0, image_width, image_height)?;
+        if !portal_wayland
+            && (image_width != current.bounds.width || image_height != current.bounds.height)
+        {
             return Err("Screenshot dimensions changed during capture".into());
         }
         let after = window()?;
@@ -660,6 +789,38 @@ mod linux_capture {
         .ok()?;
         let text = String::from_utf8(output).ok()?;
         (!text.trim().is_empty()).then_some(text)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn portal_file_is_read_once_and_removed() {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("one shot.png");
+            fs::write(&path, b"\x89PNG\r\n\x1a\nscreenshot bytes").unwrap();
+            let uri = url::Url::from_file_path(&path).unwrap();
+            assert_eq!(
+                read_portal_file(uri.as_str()).unwrap(),
+                b"\x89PNG\r\n\x1a\nscreenshot bytes"
+            );
+            assert!(!path.exists());
+        }
+
+        #[test]
+        fn portal_file_rejects_nonlocal_and_symbolic_links() {
+            assert!(read_portal_file("https://example.invalid/capture.png").is_err());
+            let temp = tempfile::tempdir().unwrap();
+            let original = temp.path().join("original.png");
+            let link = temp.path().join("link.png");
+            fs::write(&original, b"existing file").unwrap();
+            std::os::unix::fs::symlink(&original, &link).unwrap();
+            let uri = url::Url::from_file_path(&link).unwrap();
+            assert!(read_portal_file(uri.as_str()).is_err());
+            assert!(original.exists());
+            assert!(link.exists());
+        }
     }
 }
 

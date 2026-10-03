@@ -1,6 +1,6 @@
 # Linux v0.1 acceptance run
 
-Run on both X11 and Hyprland Wayland with ImageMagick or `grim` installed respectively. Install Tesseract 5 for the OCR check and Python 3 with PyGObject/AT-SPI for the accessibility check.
+Run on both X11 and Hyprland Wayland with ImageMagick or `grim` installed respectively. Also run on GNOME and KDE Wayland when their Screenshot portal advertises the version 3 Active Window target. Those sessions require Python 3 with PyGObject/AT-SPI to identify the focused app. Install Tesseract 5 for the OCR check.
 
 1. Launch with an empty app data folder. Create an archive passphrase, quit, relaunch, and verify the archive remains locked until the correct passphrase is entered. A wrong passphrase must reveal no records.
 2. Choose an existing Markdown vault. Set one test app to **Allow** and another to **Deny**; leave a third at the default **Ask**. Verify both global shortcuts, including the Wayland portal permission prompt where applicable. Close and reopen the main window from the tray, then pause and resume capture.
@@ -14,4 +14,4 @@ Run on both X11 and Hyprland Wayland with ImageMagick or `grim` installed respec
 10. Export. Inspect the manifest and compare a screenshot SHA-256 with its record. Open exported Markdown independently of Ritual.
 11. Inspect the app data folder: records, media, derivatives, settings, and index are `.enc` files. `archive.key.argon2` contains salt and an encrypted check, not plaintext capture data. Confirm no readable screenshot or extracted text was staged there.
 
-GNOME and KDE Wayland capture remain unsupported until an active-window identity adapter can enforce the per-app policy reliably.
+For portal-backed Wayland, verify that the first permission prompt either produces the correct app and window or fails without saving. Retry after permission is granted. Confirm the portal's temporary screenshot is removed after capture. If the portal lacks Active Window or AT-SPI cannot identify the focused app, capture must stop with an error and save no record. GNOME and KDE Wayland are release gaps until this run passes on both desktops.

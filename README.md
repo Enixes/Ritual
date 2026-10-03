@@ -4,9 +4,9 @@ Ritual is a Linux-first, local personal context ledger and Markdown companion. C
 
 ## Linux support and build
 
-The first Linux capture backends are **X11** and **Hyprland Wayland**. On X11, Ritual uses EWMH window identity and ImageMagick `import`; on Hyprland it uses `hyprctl` and `grim`. In a Wayland session, Ritual prefers a native Wayland window even when GTK defaults to X11. Other Wayland compositors currently fail closed because Ritual cannot reliably identify the active executable before applying its per-app policy. Wayland shortcuts use the desktop's GlobalShortcuts portal and may require its permission prompt. X11 shortcuts use Tauri's global shortcut plugin.
+The tested Linux capture backends are **X11** and **Hyprland Wayland**. On X11, Ritual uses EWMH window identity and ImageMagick `import`; on Hyprland it uses `hyprctl` and `grim`. Other Wayland desktops use AT-SPI to identify the active executable and require a Screenshot portal that advertises the version 3 **Active Window** target. Ritual refuses capture if either capability is missing or the active window changes. The current GNOME and KDE portal backends have not been verified with this target, so their Wayland capture remains a release gap. In a Wayland session, Ritual prefers a native Wayland window even when GTK defaults to X11. Wayland shortcuts use the desktop's GlobalShortcuts portal and may require its permission prompt. X11 shortcuts use Tauri's global shortcut plugin.
 
-Install Node.js 20+, stable Rust, the [Tauri 2 Linux prerequisites](https://v2.tauri.app/start/prerequisites/), and either ImageMagick (`import`) for X11 or `hyprctl` and `grim` for Hyprland. Install Tesseract 5 for optional local OCR and Python 3 with PyGObject/AT-SPI for optional accessibility text. Capture still works when either text extractor is unavailable.
+Install Node.js 20+, stable Rust, the [Tauri 2 Linux prerequisites](https://v2.tauri.app/start/prerequisites/), and either ImageMagick (`import`) for X11 or `hyprctl` and `grim` for Hyprland. Portal-backed Wayland capture requires Python 3 with PyGObject/AT-SPI for active-window identity. Install Tesseract 5 for optional local OCR; AT-SPI text extraction is optional on X11 and Hyprland. The portal may ask for screenshot permission.
 
 ```sh
 npm ci
@@ -27,7 +27,7 @@ Closing the main window leaves Ritual in the tray. The tray can reopen the windo
 
 ## Security and architecture
 
-Records, screenshots, accessibility/OCR text, settings, and the search index are AES-256-GCM encrypted. File paths are authenticated as associated data. On Linux, Argon2id derives the archive key from the passphrase; the key check stores only an authenticated encrypted marker and salt. Ritual refuses to capture while locked or when the active executable cannot be identified. Screenshot and OCR bytes move through memory and pipes, without plaintext staging files. A requested export is intentionally plaintext.
+Records, screenshots, accessibility/OCR text, settings, and the search index are AES-256-GCM encrypted. File paths are authenticated as associated data. On Linux, Argon2id derives the archive key from the passphrase; the key check stores only an authenticated encrypted marker and salt. Ritual refuses to capture while locked or when the active executable cannot be identified. X11 and Hyprland screenshot bytes move through pipes without plaintext staging files. On other Wayland desktops, the operating system's Screenshot portal can write a plaintext PNG before returning its file URI; Ritual reads and removes that file before saving an encrypted record. A requested export is intentionally plaintext.
 
 - `src-tauri/src/platform.rs`: active-window identity, screenshot, and bounded accessibility extraction.
 - `src-tauri/src/crypto.rs`: authenticated encryption and Linux passphrase derivation.
@@ -48,7 +48,7 @@ cargo test --locked
 xvfb-run -a env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE cargo test --locked x11_active_window_capture_preserves_identity_and_bounds -- --ignored
 ```
 
-The X11 test needs Xvfb, ImageMagick, and xauth. The Hyprland live capture test is also available with `cargo test --locked active_window_capture_stays_in_memory_and_has_matching_metadata -- --ignored` in an active Hyprland session. See [QA.md](QA.md) for the complete manual acceptance run and [EXPORT.md](EXPORT.md) for the export schema.
+The X11 test needs Xvfb, ImageMagick, and xauth. The Hyprland live capture test is also available with `cargo test --locked active_window_capture_stays_in_memory_and_has_matching_metadata -- --ignored` in an active Hyprland session. The same live test can run on a Wayland desktop whose Screenshot portal advertises Active Window. See [QA.md](QA.md) for the complete manual acceptance run and [EXPORT.md](EXPORT.md) for the export schema.
 
 ## Scope
 
