@@ -567,6 +567,81 @@ mod linux_capture {
         read_portal_file(&uri)
     }
 
+    fn desktop_name_is(name: &str, wanted: &str) -> bool {
+        name.split(':')
+            .any(|part| part.eq_ignore_ascii_case(wanted))
+    }
+
+    fn is_desktop_wayland(names: &[&str]) -> bool {
+        std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"]
+                .iter()
+                .filter_map(|key| std::env::var(key).ok())
+                .any(|name| names.iter().any(|wanted| desktop_name_is(&name, wanted)))
+    }
+
+    fn staged_screenshot(
+        build_command: impl FnOnce(&Path) -> Command,
+        failure: &str,
+    ) -> Result<Vec<u8>, String> {
+        // Desktop screenshot tools write a file. Keep their short-lived
+        // plaintext output in a private tmpfs directory, never disk-backed /tmp.
+        let staging = tempfile::Builder::new()
+            .prefix("ritual-capture-")
+            .tempdir_in("/dev/shm")
+            .map_err(|_| "Cannot create private in-memory screenshot staging")?;
+        let path = staging.path().join("capture.png");
+        command_output(&mut build_command(&path), Duration::from_secs(10), 16_000)
+            .map_err(|_| failure.to_string())?;
+        let uri =
+            url::Url::from_file_path(&path).map_err(|_| "Invalid in-memory screenshot path")?;
+        read_portal_file(uri.as_str())
+    }
+
+    fn kde_screenshot() -> Result<Vec<u8>, String> {
+        staged_screenshot(
+            |path| {
+                let mut command = Command::new("spectacle");
+                command
+                    .args([
+                        "--background",
+                        "--nonotify",
+                        "--activewindow",
+                        "--no-decoration",
+                        "--no-shadow",
+                        "--output",
+                    ])
+                    .arg(path);
+                command
+            },
+            "KDE Spectacle could not capture the active window",
+        )
+    }
+
+    fn gnome_screenshot() -> Result<Vec<u8>, String> {
+        staged_screenshot(
+            |path| {
+                let mut command = Command::new("gdbus");
+                command.args([
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.gnome.Shell.Screenshot",
+                    "--object-path",
+                    "/org/gnome/Shell/Screenshot",
+                    "--method",
+                    "org.gnome.Shell.Screenshot.ScreenshotWindow",
+                    "false",
+                    "false",
+                    "false",
+                ]);
+                command.arg(path);
+                command
+            },
+            "GNOME Shell denied active-window screenshot access",
+        )
+    }
+
     fn read_portal_file(uri: &str) -> Result<Vec<u8>, String> {
         let parsed = url::Url::parse(uri).map_err(|_| "Invalid screenshot portal URI")?;
         let path = parsed
@@ -718,6 +793,8 @@ mod linux_capture {
     pub fn capture() -> Result<RawCapture, String> {
         let current = window()?;
         let portal_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some() && !is_hyprland();
+        let kde_wayland = portal_wayland && is_desktop_wayland(&["KDE", "plasma"]);
+        let gnome_wayland = portal_wayland && is_desktop_wayland(&["GNOME"]);
         let png = if is_hyprland() {
             let geometry = format!(
                 "{},{} {}x{}",
@@ -728,6 +805,10 @@ mod linux_capture {
                 Duration::from_secs(10),
                 100_000_000,
             )?
+        } else if kde_wayland {
+            kde_screenshot()?
+        } else if gnome_wayland {
+            gnome_screenshot().or_else(|_| portal_screenshot())?
         } else if portal_wayland {
             portal_screenshot()?
         } else {
@@ -747,9 +828,7 @@ mod linux_capture {
             .into_dimensions()
             .map_err(|_| "Screenshot is not a valid image")?;
         checked_bounds(0, 0, image_width, image_height)?;
-        if !portal_wayland
-            && (image_width != current.bounds.width || image_height != current.bounds.height)
-        {
+        if image_width != current.bounds.width || image_height != current.bounds.height {
             return Err("Screenshot dimensions changed during capture".into());
         }
         let after = window()?;
@@ -792,6 +871,46 @@ mod linux_capture {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn desktop_detection_accepts_desktop_lists() {
+            assert!(desktop_name_is("KDE", "KDE"));
+            assert!(desktop_name_is("X-KDE:KDE", "KDE"));
+            assert!(desktop_name_is("plasma", "plasma"));
+            assert!(desktop_name_is("GNOME", "GNOME"));
+            assert!(!desktop_name_is("GNOME", "KDE"));
+        }
+
+        #[test]
+        fn staged_screenshot_removes_plaintext_after_success_or_failure() {
+            let saved_path = std::cell::RefCell::new(None);
+            let png = staged_screenshot(
+                |path| {
+                    fs::write(path, b"\x89PNG\r\n\x1a\nexample").unwrap();
+                    *saved_path.borrow_mut() = Some(path.to_path_buf());
+                    Command::new("true")
+                },
+                "capture failed",
+            )
+            .unwrap();
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            let path = saved_path.borrow().clone().unwrap();
+            assert!(!path.exists());
+            assert!(!path.parent().unwrap().exists());
+
+            assert!(staged_screenshot(
+                |path| {
+                    fs::write(path, b"plaintext").unwrap();
+                    *saved_path.borrow_mut() = Some(path.to_path_buf());
+                    Command::new("false")
+                },
+                "capture failed",
+            )
+            .is_err());
+            let path = saved_path.borrow().clone().unwrap();
+            assert!(!path.exists());
+            assert!(!path.parent().unwrap().exists());
+        }
 
         #[test]
         fn portal_file_is_read_once_and_removed() {
