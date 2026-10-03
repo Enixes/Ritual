@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex,
     },
     time::{Duration, Instant},
@@ -36,6 +36,12 @@ struct AppState {
     capture_in_progress: AtomicBool,
     shortcut_warning: Mutex<Option<String>>,
     latest_toast: Mutex<Option<CaptureOutcome>>,
+    shortcut_generation: AtomicU64,
+}
+#[derive(serde::Serialize)]
+struct ArchiveStatus {
+    locked: bool,
+    needs_setup: bool,
 }
 struct CaptureGuard<'a>(&'a AtomicBool);
 impl Drop for CaptureGuard<'_> {
@@ -79,6 +85,51 @@ fn failure(message: &str) -> CaptureOutcome {
         preview: None,
         application: None,
         window_title: None,
+    }
+}
+#[tauri::command]
+fn archive_status(state: State<AppState>) -> Result<ArchiveStatus, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    Ok(ArchiveStatus {
+        locked: store.is_locked(),
+        needs_setup: {
+            #[cfg(target_os = "linux")]
+            {
+                store.needs_setup()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                false
+            }
+        },
+    })
+}
+#[tauri::command]
+fn unlock_archive(
+    app: tauri::AppHandle,
+    passphrase: String,
+    confirmation: Option<String>,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let state = app.state::<AppState>();
+        let mut store = state.store.lock().map_err(|e| e.to_string())?;
+        if !store.is_locked() {
+            return Ok(());
+        }
+        store.unlock(&passphrase, confirmation.as_deref())?;
+        let settings = store.read_settings()?;
+        drop(store);
+        let warnings = register_shortcuts(&app, &settings);
+        *state.shortcut_warning.lock().map_err(|e| e.to_string())? =
+            (!warnings.is_empty()).then(|| warnings.join(" · "));
+        let _ = app.emit("archive-unlocked", ());
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, passphrase, confirmation);
+        Err("Passphrase unlock is available on Linux only".into())
     }
 }
 fn preview(raw: &platform::RawCapture, status: &str) -> CaptureOutcome {
@@ -598,36 +649,44 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
     if capture == search {
         return Err("Capture and search shortcuts must differ".into());
     }
+    #[cfg(target_os = "linux")]
+    if uses_wayland_portal() {
+        wayland_shortcuts::validate(&settings)?;
+    }
     let state = app.state::<AppState>();
     let store = state.store.lock().map_err(|e| e.to_string())?;
     let previous = store.read_settings()?;
     drop(store);
-    app.global_shortcut()
-        .unregister_all()
-        .map_err(|e| e.to_string())?;
-    let result = app
-        .global_shortcut()
-        .register(capture)
-        .and_then(|_| app.global_shortcut().register(search));
-    if let Err(error) = result {
-        let _ = app.global_shortcut().unregister_all();
-        let _ = app
+    if !uses_wayland_portal() {
+        app.global_shortcut()
+            .unregister_all()
+            .map_err(|e| e.to_string())?;
+        let result = app
             .global_shortcut()
-            .register(previous.capture_shortcut.as_str());
-        let _ = app
-            .global_shortcut()
-            .register(previous.search_shortcut.as_str());
-        return Err(error.to_string());
+            .register(capture)
+            .and_then(|_| app.global_shortcut().register(search));
+        if let Err(error) = result {
+            let _ = app.global_shortcut().unregister_all();
+            let _ = app
+                .global_shortcut()
+                .register(previous.capture_shortcut.as_str());
+            let _ = app
+                .global_shortcut()
+                .register(previous.search_shortcut.as_str());
+            return Err(error.to_string());
+        }
     }
     let store = state.store.lock().map_err(|e| e.to_string())?;
     if let Err(error) = store.write_settings(&settings) {
-        let _ = app.global_shortcut().unregister_all();
-        let _ = app
-            .global_shortcut()
-            .register(previous.capture_shortcut.as_str());
-        let _ = app
-            .global_shortcut()
-            .register(previous.search_shortcut.as_str());
+        if !uses_wayland_portal() {
+            let _ = app.global_shortcut().unregister_all();
+            let _ = app
+                .global_shortcut()
+                .register(previous.capture_shortcut.as_str());
+            let _ = app
+                .global_shortcut()
+                .register(previous.search_shortcut.as_str());
+        }
         return Err(error);
     }
     let mut ledger_errors = Vec::new();
@@ -649,10 +708,207 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
     }
     drop(store);
     *state.shortcut_warning.lock().map_err(|e| e.to_string())? = None;
+    if uses_wayland_portal() {
+        let warnings = register_shortcuts(&app, &settings);
+        if !warnings.is_empty() {
+            *state.shortcut_warning.lock().map_err(|e| e.to_string())? = Some(warnings.join(" · "));
+        }
+    }
     if !ledger_errors.is_empty() {
         let _ = app.emit("ledger-error", ledger_errors.join("; "));
     }
     Ok(())
+}
+fn uses_wayland_portal() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("WAYLAND_DISPLAY").is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+fn register_shortcuts(app: &tauri::AppHandle, settings: &Settings) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    if uses_wayland_portal() {
+        wayland_shortcuts::start(app.clone(), settings.clone());
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    if let Err(error) = app
+        .global_shortcut()
+        .register(settings.capture_shortcut.as_str())
+    {
+        warnings.push(format!("Capture shortcut unavailable: {error}"));
+    }
+    if let Err(error) = app
+        .global_shortcut()
+        .register(settings.search_shortcut.as_str())
+    {
+        warnings.push(format!("Search shortcut unavailable: {error}"));
+    }
+    warnings
+}
+
+#[cfg(target_os = "linux")]
+mod wayland_shortcuts {
+    use super::*;
+    use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
+    use futures_util::StreamExt;
+
+    fn portal_trigger(shortcut: &str) -> Result<String, String> {
+        let parts: Vec<&str> = shortcut.split('+').collect();
+        let (key, modifiers) = parts.split_last().ok_or("Invalid shortcut")?;
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return Err("Wayland shortcut key must be a letter, number, or named key".into());
+        }
+        let mut normalized = Vec::new();
+        for modifier in modifiers {
+            normalized.push(match modifier.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => "CTRL",
+                "alt" => "ALT",
+                "shift" => "SHIFT",
+                "super" | "meta" | "logo" => "LOGO",
+                _ => return Err("Unsupported Wayland shortcut modifier".into()),
+            });
+        }
+        let key = match key.to_ascii_lowercase().as_str() {
+            "space" => "space".to_string(),
+            "enter" => "Return".to_string(),
+            "esc" => "Escape".to_string(),
+            _ if key.len() == 1 => key.to_ascii_lowercase(),
+            _ => key.to_string(),
+        };
+        normalized.push(&key);
+        Ok(normalized.join("+"))
+    }
+
+    pub fn validate(settings: &Settings) -> Result<(), String> {
+        portal_trigger(&settings.capture_shortcut)?;
+        portal_trigger(&settings.search_shortcut)?;
+        Ok(())
+    }
+
+    pub fn start(app: tauri::AppHandle, settings: Settings) {
+        let generation = app
+            .state::<AppState>()
+            .shortcut_generation
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        tauri::async_runtime::spawn(async move {
+            let result = run(&app, &settings, generation).await;
+            if let Err(error) = result {
+                let state = app.state::<AppState>();
+                if state.shortcut_generation.load(Ordering::Acquire) == generation {
+                    let warning = format!("Wayland shortcuts unavailable: {error}");
+                    if let Ok(mut slot) = state.shortcut_warning.lock() {
+                        *slot = Some(warning.clone());
+                    }
+                    let _ = app.emit("shortcut-warning", Some(warning));
+                }
+            }
+        });
+    }
+
+    async fn run(
+        app: &tauri::AppHandle,
+        settings: &Settings,
+        generation: u64,
+    ) -> Result<(), String> {
+        let capture_trigger = portal_trigger(&settings.capture_shortcut)?;
+        let search_trigger = portal_trigger(&settings.search_shortcut)?;
+        let portal = GlobalShortcuts::new().await.map_err(|e| e.to_string())?;
+        let session = portal
+            .create_session(Default::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        let shortcuts = [
+            NewShortcut::new("capture", "Capture active window")
+                .preferred_trigger(Some(capture_trigger.as_str())),
+            NewShortcut::new("search", "Search Ritual")
+                .preferred_trigger(Some(search_trigger.as_str())),
+        ];
+        let request = portal
+            .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
+            .await
+            .map_err(|e| e.to_string())?;
+        let bound = request.response().map_err(|e| e.to_string())?;
+        if !["capture", "search"].iter().all(|id| {
+            bound
+                .shortcuts()
+                .iter()
+                .any(|shortcut| shortcut.id() == *id)
+        }) {
+            let _ = session.close().await;
+            return Err("the desktop did not bind both shortcuts".into());
+        }
+        if app
+            .state::<AppState>()
+            .shortcut_generation
+            .load(Ordering::Acquire)
+            == generation
+        {
+            if let Ok(mut slot) = app.state::<AppState>().shortcut_warning.lock() {
+                *slot = None;
+            }
+            let _ = app.emit("shortcut-warning", Option::<String>::None);
+        }
+        let mut activated = portal
+            .receive_activated()
+            .await
+            .map_err(|e| e.to_string())?;
+        loop {
+            if app
+                .state::<AppState>()
+                .shortcut_generation
+                .load(Ordering::Acquire)
+                != generation
+            {
+                let _ = session.close().await;
+                return Ok(());
+            }
+            match tokio::time::timeout(Duration::from_millis(300), activated.next()).await {
+                Ok(Some(event)) if event.shortcut_id() == "capture" => {
+                    let handle = app.clone();
+                    std::thread::spawn(move || {
+                        if let Err(error) = start_capture(&handle, false) {
+                            let _ = handle.emit("capture-failed", error);
+                        }
+                    });
+                }
+                Ok(Some(event)) if event.shortcut_id() == "search" => {
+                    if let Some(window) = app.get_webview_window("search") {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                }
+                Ok(Some(_)) | Err(_) => {}
+                Ok(None) => {
+                    let _ = session.close().await;
+                    return Err("shortcut session closed".into());
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn portal_triggers_follow_xdg_shortcuts_syntax() {
+            assert_eq!(
+                portal_trigger("Ctrl+Shift+Space").unwrap(),
+                "CTRL+SHIFT+space"
+            );
+            assert_eq!(portal_trigger("Ctrl+Alt+Space").unwrap(), "CTRL+ALT+space");
+            assert!(portal_trigger("Ctrl+Unknown+Space").is_err());
+        }
+    }
 }
 #[tauri::command]
 fn list_notes(state: State<AppState>) -> Result<Vec<model::Note>, String> {
@@ -788,6 +1044,11 @@ fn export_archive(destination: String, state: State<AppState>) -> Result<String,
 }
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        // Prefer a native surface even when the desktop exports GDK_BACKEND=x11.
+        std::env::set_var("GDK_BACKEND", "wayland");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -843,13 +1104,18 @@ pub fn run() {
         .setup(|app| {
             let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
             let store = store::Store::open(root).map_err(|e| e.to_string())?;
-            let settings = store.read_settings().map_err(|e| e.to_string())?;
+            let settings = if store.is_locked() {
+                None
+            } else {
+                Some(store.read_settings().map_err(|e| e.to_string())?)
+            };
             app.manage(AppState {
                 store: Mutex::new(store),
                 pending: Mutex::new(None),
                 capture_in_progress: AtomicBool::new(false),
                 shortcut_warning: Mutex::new(None),
                 latest_toast: Mutex::new(None),
+                shortcut_generation: AtomicU64::new(0),
             });
             let show = MenuItem::with_id(app, "show", "Open Ritual", true, None::<&str>)?;
             let pause =
@@ -912,24 +1178,18 @@ pub fn run() {
             .center()
             .visible(false)
             .build()?;
-            let mut warnings = Vec::new();
-            if let Err(error) = app
-                .global_shortcut()
-                .register(settings.capture_shortcut.as_str())
-            {
-                warnings.push(format!("Capture shortcut unavailable: {error}"));
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
             }
-            if let Err(error) = app
-                .global_shortcut()
-                .register(settings.search_shortcut.as_str())
-            {
-                warnings.push(format!("Search shortcut unavailable: {error}"));
-            }
-            if !warnings.is_empty() {
-                *app.state::<AppState>()
-                    .shortcut_warning
-                    .lock()
-                    .map_err(|e| e.to_string())? = Some(warnings.join(" · "));
+            if let Some(settings) = settings {
+                let warnings = register_shortcuts(app.handle(), &settings);
+                if !warnings.is_empty() {
+                    *app.state::<AppState>()
+                        .shortcut_warning
+                        .lock()
+                        .map_err(|e| e.to_string())? = Some(warnings.join(" · "));
+                }
             }
             Ok(())
         })
@@ -942,6 +1202,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            archive_status,
+            unlock_archive,
             capture_window,
             capture_region,
             ocr_status,

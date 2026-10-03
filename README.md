@@ -1,69 +1,55 @@
 # Ritual v0.1
 
-Ritual is a Windows-first, local personal context ledger and Markdown companion. Press a global shortcut to capture the foreground window, find it later, and promote the evidence into a note in your own vault.
+Ritual is a Linux-first, local personal context ledger and Markdown companion. Capture the active window, find the evidence later, and promote it into a note in an existing vault. macOS and Windows are planned after the Linux release.
 
-## Build
+## Linux support and build
 
-Requirements: Windows 10 or 11, Rust stable with the MSVC target, Node.js 20+, Tauri 2 Windows prerequisites, and Tesseract 5 for OCR. Ritual looks on `PATH` and in the standard `Program Files/Tesseract-OCR` location. OCR is optional at runtime; screenshot, metadata, UI Automation extraction, and all other flows work without it. Settings shows whether local OCR is available.
+The first Linux capture backends are **X11** and **Hyprland Wayland**. On X11, Ritual uses EWMH window identity and ImageMagick `import`; on Hyprland it uses `hyprctl` and `grim`. In a Wayland session, Ritual prefers a native Wayland window even when GTK defaults to X11. Other Wayland compositors currently fail closed because Ritual cannot reliably identify the active executable before applying its per-app policy. Wayland shortcuts use the desktop's GlobalShortcuts portal and may require its permission prompt. X11 shortcuts use Tauri's global shortcut plugin.
 
-```powershell
-npm install
+Install Node.js 20+, stable Rust, the [Tauri 2 Linux prerequisites](https://v2.tauri.app/start/prerequisites/), and either ImageMagick (`import`) for X11 or `hyprctl` and `grim` for Hyprland. Install Tesseract 5 for optional local OCR and Python 3 with PyGObject/AT-SPI for optional accessibility text. Capture still works when either text extractor is unavailable.
+
+```sh
+npm ci
 npm run tauri dev
 ```
 
-For an installer: `npm run tauri build`. On Windows, the app uses WebView2 through Tauri.
+`npm run tauri build` produces an AppImage. The archive and encrypted search index are stored in the per-user application data folder. The selected vault remains ordinary Markdown in its chosen location.
 
 ## First run
 
-1. Open **Settings**, choose an existing Markdown vault, and set app permissions. Unknown apps default to **Ask**.
-   If Windows has already claimed a shortcut, Ritual stays open and shows a banner so you can change it.
-2. Press `Ctrl+Shift+Space` while another window is active. Review and save the capture. The capture shortcut can be changed in Settings.
-   A small floating confirmation offers **Annotate**, **Open**, and **Delete** without requiring the main window to be in front.
-3. Use `Ctrl+Alt+Space` for global search, or search from the main app. Choose **All**, **Recall**, or **Knowledge**.
-   Search also accepts `app:edge`, `before:2026-10-03`, and `after:2026-10-01` filters.
-4. Open a capture in Inbox, annotate it, and promote or link it to a note.
-5. Today shows captures in time order. `Daily/YYYY-MM-DD.md` in the vault contains a generated ledger section.
+1. Create a passphrase of at least 12 characters. Ritual asks for it at every launch. There is no plaintext archive mode or password recovery; keep the passphrase safe.
+2. Open **Settings** and choose an existing Markdown vault. Unknown applications default to **Ask**. Set individual apps to Allow, Ask, or Deny as needed.
+3. Press `Ctrl+Shift+Space` while another window is active, review the preview, and save it. Region capture is available from the toolbar by dragging across the preview before saving.
+4. Search from the main app or press `Ctrl+Alt+Space` for the global overlay. Use **All**, **Recall**, or **Knowledge**; `app:`, `before:`, and `after:` filters are supported.
+5. Open a capture in Inbox to annotate, link, or promote it into a Markdown note. Today lists captures in time order and projects them into `Daily/YYYY-MM-DD.md` in the vault.
 
-Closing the main window leaves Ritual in the system tray so its global shortcuts keep working. The tray menu can reopen the window, pause or resume capture, or quit.
+Closing the main window leaves Ritual in the tray. The tray can reopen the window, pause or resume capture, or quit.
 
-Region capture is available from the app toolbar. Drag across the preview of the foreground window and save the selection. The selection is cropped before it enters the archive.
+## Security and architecture
 
-## Architecture
+Records, screenshots, accessibility/OCR text, settings, and the search index are AES-256-GCM encrypted. File paths are authenticated as associated data. On Linux, Argon2id derives the archive key from the passphrase; the key check stores only an authenticated encrypted marker and salt. Ritual refuses to capture while locked or when the active executable cannot be identified. Screenshot and OCR bytes move through memory and pipes, without plaintext staging files. A requested export is intentionally plaintext.
 
-- `src-tauri/src/platform.rs`: Windows foreground window screenshot and bounded best-effort UI Automation text.
-- `src-tauri/src/crypto.rs`: AES-256-GCM file encryption; the archive key is wrapped with Windows DPAPI. Startup fails if protection fails. There is no plaintext archive mode.
-- `src-tauri/src/store.rs`: encrypted records, PNG blobs, derivatives, settings, and a token index with prefix search. The index is decrypted only in memory and rebuilt from encrypted records and derivatives after mutations.
-- `src-tauri/src/knowledge.rs`: existing Markdown vault access, note writing, and deterministic daily ledger projection.
-- `src-tauri/src/export.rs`: portable, user-requested plaintext export with a manifest written last.
-- `src-tauri/src/lib.rs`: typed commands and capture workflow.
+- `src-tauri/src/platform.rs`: active-window identity, screenshot, and bounded accessibility extraction.
+- `src-tauri/src/crypto.rs`: authenticated encryption and Linux passphrase derivation.
+- `src-tauri/src/store.rs`: encrypted archive, derivatives, settings, and search index.
+- `src-tauri/src/knowledge.rs`: vault access and deterministic daily projection.
+- `src-tauri/src/export.rs`: portable export with a manifest written last.
+- `src-tauri/src/lib.rs`: capture workflow, policy checks, commands, and shortcuts.
 - `src/`: React interface.
 
-The main archive and index are in the Windows per-user app data folder. The chosen Markdown vault is intentionally ordinary Markdown and remains under the user's control.
+Deletion removes the record, media, derivatives, and index entry and regenerates the daily ledger. Existing filesystem snapshots and SSD wear leveling can retain old encrypted bytes. OCR runs asynchronously and does not prevent a capture when unavailable. The local archive has an exclusive process lock.
 
-The archive holds an exclusive process lock while Ritual runs, so a second instance cannot write to the same files.
+## Tests
 
-## Security and privacy
-
-All saved captures, screenshot bytes, UIA/OCR text, settings, and search content are encrypted with AES-256-GCM. File paths are authenticated as associated data. Windows DPAPI protects the random archive key for the current user. The app has no network feature and the interface loads no remote assets. No screenshot or OCR plaintext is staged in a temporary file.
-
-DPAPI does not protect against malware already running as the same Windows user. Deletion removes the record, media, derivatives, and index entry and regenerates the daily ledger; filesystem snapshots or SSD wear leveling can retain old encrypted bytes. A user-requested export is plaintext by design and should be stored accordingly.
-
-UI Automation is bounded and best effort. Password elements are skipped where UIA marks them as such. Some apps expose no useful text. Tesseract OCR runs asynchronously when installed locally; the current installer does not bundle it. Capture succeeds if OCR is unavailable.
-
-Ritual refuses a capture when Windows cannot identify the foreground executable, because it cannot apply that app's Allow/Ask/Deny policy reliably.
-
-## Test
-
-```powershell
+```sh
 npm run build
 cd src-tauri
-cargo test
+cargo test --locked
+xvfb-run -a env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE cargo test --locked x11_active_window_capture_preserves_identity_and_bounds -- --ignored
 ```
 
-The Rust tests check authenticated encryption, encrypted search, deletion, and byte-stable ledger projection. The full capture acceptance path needs a Windows desktop and is not testable on Linux.
+The X11 test needs Xvfb, ImageMagick, and xauth. The Hyprland live capture test is also available with `cargo test --locked active_window_capture_stays_in_memory_and_has_matching_metadata -- --ignored` in an active Hyprland session. See [QA.md](QA.md) for the complete manual acceptance run and [EXPORT.md](EXPORT.md) for the export schema.
 
 ## Scope
 
-v0.1 excludes continuous recording, audio, video, clipboard watching, AI, embeddings, semantic search, agents, plugins, MCP, sync, mobile, integrations, and long-term biography views.
-
-See [EXPORT.md](EXPORT.md) for the portable export schema.
+v0.1 excludes continuous recording, audio, video, clipboard watching, AI, embeddings, semantic search, agents, plugins, MCP, sync, mobile, integrations, and biography views.

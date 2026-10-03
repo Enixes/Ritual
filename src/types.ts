@@ -50,6 +50,10 @@ export type Settings = {
   vault: string | null;
   app_policies: Record<string, string>;
 };
+export type ArchiveStatus = {
+  locked: boolean;
+  needs_setup: boolean;
+};
 export type CaptureOutcome = {
   status: string;
   id: string | null;

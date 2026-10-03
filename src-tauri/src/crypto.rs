@@ -2,6 +2,12 @@ use aes_gcm::{
     aead::{rand_core::RngCore, Aead, KeyInit, OsRng},
     Aes256Gcm, Nonce,
 };
+#[cfg(target_os = "linux")]
+use argon2::{Algorithm, Argon2, Params, Version};
+#[cfg(target_os = "linux")]
+use base64::{engine::general_purpose::STANDARD, Engine};
+#[cfg(target_os = "linux")]
+use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
 pub struct Crypto {
@@ -14,6 +20,7 @@ impl Crypto {
         Self { key }
     }
 
+    #[cfg(windows)]
     pub fn load_or_create(root: &Path) -> Result<Self, String> {
         let path = root.join("archive.key.dpapi");
         if path.exists() {
@@ -30,6 +37,72 @@ impl Crypto {
             fs::rename(temp, path).map_err(|e| e.to_string())?;
             Ok(Self { key })
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn unlock_linux(
+        root: &Path,
+        passphrase: &str,
+        confirmation: Option<&str>,
+    ) -> Result<Self, String> {
+        let path = root.join("archive.key.argon2");
+        if path.exists() {
+            let marker: LinuxKeyMarker =
+                serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+                    .map_err(|_| "Invalid Linux archive key marker")?;
+            if marker.schema_version != 1 {
+                return Err("Unsupported Linux archive key version".into());
+            }
+            let salt = STANDARD
+                .decode(marker.salt)
+                .map_err(|_| "Invalid Linux archive salt")?;
+            if salt.len() != 16 {
+                return Err("Invalid Linux archive salt length".into());
+            }
+            let crypto = Self::derive_linux(passphrase, &salt)?;
+            let check = STANDARD
+                .decode(marker.check)
+                .map_err(|_| "Invalid Linux archive key marker")?;
+            if crypto.open(&check, b"archive.key.argon2")? != b"ritual-archive-key-v1" {
+                return Err("Invalid Linux archive key marker".into());
+            }
+            Ok(crypto)
+        } else {
+            if passphrase.chars().count() < 12 {
+                return Err("Use an archive passphrase of at least 12 characters".into());
+            }
+            if confirmation != Some(passphrase) {
+                return Err("Archive passphrases do not match".into());
+            }
+            let mut salt = [0u8; 16];
+            OsRng.fill_bytes(&mut salt);
+            let crypto = Self::derive_linux(passphrase, &salt)?;
+            let marker = LinuxKeyMarker {
+                schema_version: 1,
+                salt: STANDARD.encode(salt),
+                check: STANDARD
+                    .encode(crypto.seal(b"ritual-archive-key-v1", b"archive.key.argon2")?),
+            };
+            let temp = root.join("archive.key.argon2.tmp");
+            fs::write(
+                &temp,
+                serde_json::to_vec(&marker).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            fs::rename(temp, path).map_err(|e| e.to_string())?;
+            Ok(crypto)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn derive_linux(passphrase: &str, salt: &[u8]) -> Result<Self, String> {
+        let params = Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| e.to_string())?;
+        let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+        let mut key = [0u8; 32];
+        argon
+            .hash_password_into(passphrase.as_bytes(), salt, &mut key)
+            .map_err(|e| e.to_string())?;
+        Ok(Self { key })
     }
 
     pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, String> {
@@ -66,6 +139,14 @@ impl Crypto {
             )
             .map_err(|_| "Authentication failed".into())
     }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Serialize, Deserialize)]
+struct LinuxKeyMarker {
+    schema_version: u32,
+    salt: String,
+    check: String,
 }
 
 #[cfg(windows)]
@@ -155,14 +236,6 @@ fn platform_protect(data: &[u8]) -> Result<Vec<u8>, String> {
 fn platform_unprotect(data: &[u8]) -> Result<Vec<u8>, String> {
     dpapi::protect(data, true)
 }
-#[cfg(not(windows))]
-fn platform_protect(_: &[u8]) -> Result<Vec<u8>, String> {
-    Err("Ritual capture requires Windows DPAPI".into())
-}
-#[cfg(not(windows))]
-fn platform_unprotect(_: &[u8]) -> Result<Vec<u8>, String> {
-    Err("Ritual capture requires Windows DPAPI".into())
-}
 
 #[cfg(test)]
 mod tests {
@@ -178,12 +251,29 @@ mod tests {
         *changed.last_mut().unwrap() ^= 1;
         assert!(c.open(&changed, b"record-1").is_err());
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     #[test]
-    fn no_unprotected_archive_key_fallback() {
+    fn linux_passphrase_unlock_is_encrypted_and_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(Crypto::load_or_create(dir.path()).is_err());
-        assert!(!dir.path().join("archive.key.dpapi").exists());
+        assert!(Crypto::unlock_linux(dir.path(), "short", Some("short")).is_err());
+        assert!(
+            Crypto::unlock_linux(dir.path(), "correct horse battery", Some("different")).is_err()
+        );
+        let first = Crypto::unlock_linux(
+            dir.path(),
+            "correct horse battery",
+            Some("correct horse battery"),
+        )
+        .unwrap();
+        let ciphertext = first.seal(b"private archive", b"record").unwrap();
+        let marker = fs::read(dir.path().join("archive.key.argon2")).unwrap();
+        assert!(!marker.windows(7).any(|chunk| chunk == b"correct"));
+        assert!(Crypto::unlock_linux(dir.path(), "wrong passphrase", None).is_err());
+        let reopened = Crypto::unlock_linux(dir.path(), "correct horse battery", None).unwrap();
+        assert_eq!(
+            reopened.open(&ciphertext, b"record").unwrap(),
+            b"private archive"
+        );
     }
     #[cfg(windows)]
     #[test]

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ArchiveStatus,
   Bounds,
   CaptureDetail,
   CaptureOutcome,
@@ -9,6 +10,9 @@ import type {
   Settings,
 } from "./types";
 export const api = {
+  archiveStatus: () => invoke<ArchiveStatus>("archive_status"),
+  unlockArchive: (passphrase: string, confirmation?: string) =>
+    invoke<void>("unlock_archive", { passphrase, confirmation: confirmation ?? null }),
   captureWindow: () => invoke<CaptureOutcome>("capture_window"),
   captureRegion: () => invoke<CaptureOutcome>("capture_region"),
   ocrStatus: () => invoke<string>("ocr_status"),

@@ -26,6 +26,53 @@ button:disabled {
   cursor: not-allowed;
   opacity: 0.5;
 }
+.unlock-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #e9ece5;
+}
+.unlock-card {
+  width: min(100%, 440px);
+  display: grid;
+  gap: 14px;
+  padding: 36px;
+  border: 1px solid #d7dcd2;
+  border-radius: 18px;
+  background: #f6f5f0;
+  box-shadow: 0 18px 55px #354b3820;
+}
+.unlock-card h1,
+.unlock-card p {
+  margin: 0;
+}
+.unlock-card h1 {
+  font-family: Newsreader, Georgia, serif;
+  font-size: 32px;
+}
+.unlock-card p {
+  color: #5e665c;
+  line-height: 1.5;
+}
+.unlock-card label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.unlock-card input {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid #b9c5b9;
+  border-radius: 9px;
+  background: white;
+}
+.unlock-card .primary {
+  padding: 12px;
+  margin-top: 8px;
+}
+.unlock-card .unlock-error {
+  color: #a12f2f;
+}
 .app-shell {
   display: flex;
   height: 100vh;

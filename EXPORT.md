@@ -21,6 +21,6 @@ Each record is a UTF-8 JSON `CaptureRecord` with:
 - `capture_type` (`window` or `region`), `bounds` (`x`, `y`, `width`, `height` in screen pixels), `mime` (`image/png`), and `plaintext_sha256` (hex SHA-256 of the PNG).
 - `annotation`, `linked_note` (vault-relative path or null), and `created_with` (Ritual version).
 
-The PNG has the same ID as its record. Each derivative JSON has `schema_version`, `capture_id`, `kind` (`uia_text` or `ocr_text`), `extractor`, `extractor_version`, `created_at`, and `text`. Notes preserve their relative paths and bytes as Markdown content.
+The PNG has the same ID as its record. Each derivative JSON has `schema_version`, `capture_id`, `kind` (`uia_text` or `ocr_text`), `extractor`, `extractor_version`, `created_at`, and `text`. The `uia_text` kind is the accessibility-text slot retained for export compatibility; its `extractor` identifies Linux AT-SPI or Windows UI Automation. Notes preserve their relative paths and bytes as Markdown content.
 
 To verify a screenshot, calculate SHA-256 over `media/<id>.png` and compare it with `plaintext_sha256`. A record can be understood without the search index. The search index is never exported because it is derived from records and notes.

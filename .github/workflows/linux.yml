@@ -1,0 +1,31 @@
+name: Linux build and tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri and desktop test dependencies
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf imagemagick xvfb xauth
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - name: Verify X11 capture
+        run: xvfb-run -a env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE cargo test --locked x11_active_window_capture_preserves_identity_and_bounds -- --ignored
+        working-directory: src-tauri
+      - run: npm run tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ritual-linux-appimage
+          path: src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
