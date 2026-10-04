@@ -25,7 +25,7 @@ npm run tauri dev
 2. Open **Settings** and choose an existing Markdown vault. Unknown applications default to **Ask**. Set individual apps to Allow, Ask, or Deny as needed.
 3. Press `Ctrl+Shift+Space` while another window is active, review the preview, and save it. Press `Ctrl+Shift+R` to select a region of that window: drag across the preview or adjust the highlighted selection with the arrow keys, then press Enter. Both shortcuts are configurable. Press `?` in the main app for its keyboard guide.
 4. Search from the main app or press `Ctrl+Alt+Space` for the global overlay. Use **All**, **Recall**, or **Knowledge**; `app:`, `before:`, and `after:` filters are supported.
-5. Open a capture in Inbox to annotate, link, or promote it into a Markdown note. Today lists captures in time order and projects them into `Daily/YYYY-MM-DD.md` in the vault.
+5. Open a capture in Inbox. Press `E` to annotate, `P` to promote it into a new Markdown note, `L` to find an existing note and link it, or `Delete` to remove it after confirmation. `Ctrl+S` saves an annotation or a note. In Notes, press `N` to create a note. The dialogs support Enter and Escape; the link dialog filters notes as you type and supports arrow keys. Switching views saves a changed Markdown draft before navigation. If another program edits that note first, Ritual keeps your draft and asks you to reload the vault version. Today lists captures in time order and projects them into `Daily/YYYY-MM-DD.md` in the vault.
 
 Closing the main window leaves Ritual in the tray. The tray can reopen the window, pause or resume capture, or quit.
 

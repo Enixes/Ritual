@@ -139,6 +139,42 @@ pub fn save_note(store: &Store, path: &str, content: &str) -> Result<Note, Strin
     atomic_note_write(&checked, content)?;
     read_note(store, path)
 }
+pub fn save_note_checked(
+    store: &Store,
+    path: &str,
+    content: &str,
+    expected_content: &str,
+) -> Result<Note, String> {
+    if read_note(store, path)?.content != expected_content {
+        return Err("Note changed outside Ritual. Reopen it before saving.".into());
+    }
+    save_note(store, path, content)
+}
+pub fn create_note(store: &Store, path: &str, content: &str) -> Result<Note, String> {
+    let root = vault_path(store)?;
+    let checked = checked_note(&root, path)?;
+    let temp = checked.with_extension(format!("md.tmp.{}", uuid::Uuid::now_v7()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| e.to_string())?;
+        file.write_all(content.as_bytes())
+            .map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        fs::hard_link(&temp, &checked).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                "A note with that title already exists".to_string()
+            } else {
+                e.to_string()
+            }
+        })
+    })();
+    let _ = fs::remove_file(&temp);
+    result?;
+    read_note(store, path)
+}
 pub fn promote(store: &Store, record: &CaptureRecord, title: &str) -> Result<Note, String> {
     let stem: String = title
         .chars()
@@ -274,6 +310,25 @@ mod tests {
         let mut settings = store.read_settings().unwrap();
         settings.vault = Some(vault.to_string_lossy().into_owned());
         store.write_settings(&settings).unwrap();
+        create_note(&store, "New thought.md", "# New thought\n").unwrap();
+        assert_eq!(
+            create_note(&store, "New thought.md", "overwrite").unwrap_err(),
+            "A note with that title already exists"
+        );
+        assert_eq!(
+            read_note(&store, "New thought.md").unwrap().content,
+            "# New thought\n"
+        );
+        save_note_checked(&store, "New thought.md", "# Edited\n", "# New thought\n").unwrap();
+        assert_eq!(
+            save_note_checked(&store, "New thought.md", "overwrite", "# New thought\n")
+                .unwrap_err(),
+            "Note changed outside Ritual. Reopen it before saving."
+        );
+        assert_eq!(
+            read_note(&store, "New thought.md").unwrap().content,
+            "# Edited\n"
+        );
         let note = promote(&store, &record, "Reference").unwrap();
         assert!(note.content.contains("[[ritual:capture:a]]"));
         assert_eq!(search_notes(&store, "Reference").unwrap().len(), 1);

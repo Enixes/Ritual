@@ -960,9 +960,23 @@ fn read_note(path: String, state: State<AppState>) -> Result<model::Note, String
     knowledge::read_note(&store, &path)
 }
 #[tauri::command]
-fn save_note(path: String, content: String, state: State<AppState>) -> Result<model::Note, String> {
+fn save_note(
+    path: String,
+    content: String,
+    expected_content: String,
+    state: State<AppState>,
+) -> Result<model::Note, String> {
     let store = state.store.lock().map_err(|e| e.to_string())?;
-    knowledge::save_note(&store, &path, &content)
+    knowledge::save_note_checked(&store, &path, &content, &expected_content)
+}
+#[tauri::command]
+fn create_note(
+    path: String,
+    content: String,
+    state: State<AppState>,
+) -> Result<model::Note, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    knowledge::create_note(&store, &path, &content)
 }
 #[tauri::command]
 fn promote_capture(
@@ -1278,6 +1292,7 @@ pub fn run() {
             list_notes,
             read_note,
             save_note,
+            create_note,
             promote_capture,
             link_capture,
             day_ledger,

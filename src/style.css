@@ -464,6 +464,11 @@ select:focus-visible {
   margin-left: auto;
   color: #a4524a;
 }
+.capture-actions kbd {
+  margin-left: 6px;
+  font-size: 10px;
+  opacity: 0.65;
+}
 .screenshot {
   border: 1px solid #d9dcd5;
   background: #eee;
@@ -544,6 +549,20 @@ select:focus-visible {
   height: 100%;
   display: flex;
   flex-direction: column;
+}
+.note-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.note-actions button:not(.primary) {
+  border: 1px solid #d7dcd3;
+  border-radius: 8px;
+  padding: 9px 13px;
+  background: white;
+  color: #657366;
+  font-size: 12px;
+  font-weight: 700;
 }
 .note-editor textarea {
   flex: 1;
@@ -1057,6 +1076,99 @@ select:focus-visible {
   border-radius: 14px;
   background: #fbfaf7;
   box-shadow: 0 24px 70px #15211955;
+}
+.quick-action-backdrop {
+  z-index: 30;
+}
+.quick-action-modal {
+  width: min(480px, calc(100vw - 30px));
+  max-height: 82vh;
+  overflow: auto;
+  padding: 28px;
+  border-radius: 14px;
+  background: #fbfaf7;
+  box-shadow: 0 24px 70px #15211955;
+}
+.quick-action-modal h2 {
+  margin: 8px 0 12px;
+  font:
+    500 31px Newsreader,
+    Georgia,
+    serif;
+}
+.quick-action-context,
+.quick-action-description {
+  color: #718072;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.quick-action-modal label {
+  display: block;
+  margin: 24px 0 8px;
+  color: #56685a;
+  font-size: 11px;
+  font-weight: 700;
+}
+.quick-action-modal input {
+  width: 100%;
+  padding: 13px 14px;
+  border: 1px solid #d7ded5;
+  border-radius: 8px;
+  background: white;
+  color: #26382b;
+  font-size: 14px;
+  outline-color: #7da382;
+}
+.quick-note-list {
+  max-height: 260px;
+  overflow: auto;
+  margin-top: 9px;
+  padding: 4px;
+  border: 1px solid #e2e7df;
+  border-radius: 8px;
+  background: white;
+}
+.quick-note-list button {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  color: #2e4333;
+}
+.quick-note-list button:hover,
+.quick-note-list button.active-result {
+  background: #e8f0e7;
+}
+.quick-note-list strong,
+.quick-note-list small {
+  display: block;
+}
+.quick-note-list small,
+.quick-note-list p {
+  color: #879187;
+  font-size: 11px;
+}
+.quick-note-list p {
+  padding: 10px 12px;
+}
+.quick-action-error {
+  color: #a0443d;
+  font-size: 12px;
+}
+.quick-action-modal .danger-confirm {
+  border-color: #9d4c43;
+  background: #9d4c43;
+  color: white;
+}
+.quick-action-modal .danger-confirm:hover {
+  background: #813b34;
+}
+.quick-action-modal button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 .help-modal h2 {
   margin: 8px 0 24px;

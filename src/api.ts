@@ -12,7 +12,10 @@ import type {
 export const api = {
   archiveStatus: () => invoke<ArchiveStatus>("archive_status"),
   unlockArchive: (passphrase: string, confirmation?: string) =>
-    invoke<void>("unlock_archive", { passphrase, confirmation: confirmation ?? null }),
+    invoke<void>("unlock_archive", {
+      passphrase,
+      confirmation: confirmation ?? null,
+    }),
   captureWindow: () => invoke<CaptureOutcome>("capture_window"),
   captureRegion: () => invoke<CaptureOutcome>("capture_region"),
   ocrStatus: () => invoke<string>("ocr_status"),
@@ -31,8 +34,10 @@ export const api = {
     invoke<void>("save_settings", { settings }),
   listNotes: () => invoke<Note[]>("list_notes"),
   readNote: (path: string) => invoke<Note>("read_note", { path }),
-  saveNote: (path: string, content: string) =>
-    invoke<Note>("save_note", { path, content }),
+  saveNote: (path: string, content: string, expectedContent: string) =>
+    invoke<Note>("save_note", { path, content, expectedContent }),
+  createNote: (path: string, content: string) =>
+    invoke<Note>("create_note", { path, content }),
   promote: (id: string, title: string) =>
     invoke<Note>("promote_capture", { id, title }),
   link: (id: string, path: string) =>

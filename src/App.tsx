@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { moveRegion } from "./selection";
+import { matchingNotes, newNoteFromTitle } from "./quickAction";
 import type {
   ArchiveStatus,
   Bounds,
@@ -16,6 +24,11 @@ import type {
 
 type View = "Today" | "Inbox" | "Notes";
 type Scope = "All" | "Recall" | "Knowledge";
+type QuickAction =
+  | { kind: "new-note" }
+  | { kind: "promote" | "link" | "delete"; capture: CaptureRecord }
+  | { kind: "reload-note"; path: string }
+  | { kind: "add-app" };
 const localDate = () => new Date().toLocaleDateString("sv-SE");
 const time = (value: string) => {
   const d = new Date(value);
@@ -64,16 +77,29 @@ export function App() {
     height: number;
   } | null>(null);
   const [notice, setNotice] = useState("");
+  const [quickAction, setQuickAction] = useState<QuickAction | null>(null);
+  const [actionError, setActionError] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
   const [focusAnnotationId, setFocusAnnotationId] = useState<string | null>(
     null,
   );
+  const [annotationFocusRequest, setAnnotationFocusRequest] = useState(0);
   const searchRef = useRef<HTMLInputElement>(null);
+  const noteEditorRef = useRef<HTMLTextAreaElement>(null);
+  const actionOriginRef = useRef<HTMLElement | null>(null);
   const captureModalRef = useRef<HTMLDivElement>(null);
   const settingsModalRef = useRef<HTMLDivElement>(null);
   const helpModalRef = useRef<HTMLDivElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const selectedCaptureIdRef = useRef<string | null>(null);
+  const noteDraftRef = useRef<{ note: Note | null; content: string }>({
+    note: null,
+    content: "",
+  });
+  useLayoutEffect(() => {
+    noteDraftRef.current = { note: selectedNote, content: draft };
+  }, [selectedNote, draft]);
   useEffect(() => {
     selectedCaptureIdRef.current = selectedCapture?.record.id ?? null;
   }, [selectedCapture?.record.id]);
@@ -162,6 +188,9 @@ export function App() {
   useEffect(() => {
     if (helpOpen) helpModalRef.current?.focus();
   }, [helpOpen]);
+  useEffect(() => {
+    if (selectedNote) noteEditorRef.current?.focus();
+  }, [selectedNote?.path]);
   useEffect(() => setActiveHit(0), [query, scope]);
   useEffect(() => {
     if (!settingsOpen) return;
@@ -209,6 +238,28 @@ export function App() {
   );
   const inbox = useMemo(() => records.filter((r) => !r.linked_note), [records]);
   const items = view === "Today" ? today : inbox;
+  const persistDraft = async () => {
+    const { note, content } = noteDraftRef.current;
+    if (!note || note.content === content) return true;
+    try {
+      const saved = await api.saveNote(note.path, content, note.content);
+      noteDraftRef.current = { note: saved, content };
+      setSelectedNote((current) =>
+        current?.path === saved.path ? saved : current,
+      );
+      await refresh();
+      return true;
+    } catch (error) {
+      setNotice(`Could not save note: ${errorText(error)}`);
+      return false;
+    }
+  };
+  const changeView = async (next: View) => {
+    if (!(await persistDraft())) return;
+    setView(next);
+    setSelectedCapture(null);
+    setSelectedNote(null);
+  };
   const invokeCapture = async (region: boolean) => {
     try {
       const result = region
@@ -226,9 +277,11 @@ export function App() {
     }
   };
   const showCapture = async (id: string, annotate = false) => {
+    if (!(await persistDraft())) return;
     try {
       setSelectedCapture(await api.getCapture(id));
       setFocusAnnotationId(annotate ? id : null);
+      if (annotate) setAnnotationFocusRequest((value) => value + 1);
       setSelectedNote(null);
       setSearchOpen(false);
     } catch (e) {
@@ -236,6 +289,12 @@ export function App() {
     }
   };
   const showNote = async (path: string) => {
+    if (noteDraftRef.current.note?.path === path) {
+      setView("Notes");
+      setSearchOpen(false);
+      return;
+    }
+    if (!(await persistDraft())) return;
     try {
       const note = await api.readNote(path);
       setSelectedNote(note);
@@ -249,25 +308,84 @@ export function App() {
   };
   const saveCurrentNote = async () => {
     if (!selectedNote) return;
-    try {
-      const note = await api.saveNote(selectedNote.path, draft);
-      setSelectedNote(note);
-      await refresh();
-      setNotice("Note saved");
-    } catch (e) {
-      setNotice(errorText(e));
-    }
+    if (await persistDraft()) setNotice("Note saved");
   };
-  const createNote = async () => {
-    const title = window.prompt("Note title");
-    if (!title) return;
-    const path = `${title.replace(/[^\p{L}\p{N} _-]/gu, "-").trim()}.md`;
+  const openAction = (action: QuickAction) => {
+    actionOriginRef.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setActionError("");
+    setQuickAction(action);
+  };
+  const closeAction = () => {
+    setQuickAction(null);
+    window.requestAnimationFrame(() => {
+      if (actionOriginRef.current?.isConnected) actionOriginRef.current.focus();
+      else
+        document
+          .querySelector<HTMLElement>(".list-item.selected, .sidebar-search")
+          ?.focus();
+    });
+  };
+  const submitAction = async (value: string) => {
+    if (!quickAction || actionBusy) return;
+    const action = quickAction;
+    setActionBusy(true);
+    setActionError("");
     try {
-      const note = await api.saveNote(path, `# ${title}\n\n`);
-      await refresh();
-      await showNote(note.path);
+      if (action.kind === "new-note") {
+        if (!(await persistDraft()))
+          throw new Error("Save the current note first.");
+        const { title, path } = newNoteFromTitle(value, notes);
+        const note = await api.createNote(path, `# ${title}\n\n`);
+        await refresh();
+        await showNote(note.path);
+      } else if (action.kind === "promote") {
+        if (!value.trim()) throw new Error("Enter a note title.");
+        const note = await api.promote(action.capture.id, value.trim());
+        await refresh();
+        await showNote(note.path);
+      } else if (action.kind === "link") {
+        await api.link(action.capture.id, value);
+        await showCapture(action.capture.id);
+        await refresh();
+      } else if (action.kind === "delete") {
+        await api.deleteCapture(action.capture.id);
+        if (selectedCapture?.record.id === action.capture.id)
+          setSelectedCapture(null);
+        await refresh();
+      } else if (action.kind === "reload-note") {
+        const note = await api.readNote(action.path);
+        setSelectedNote(note);
+        setDraft(note.content);
+        await refresh();
+      } else if (settings) {
+        const executable = value.trim();
+        if (!executable) throw new Error("Enter an executable path.");
+        const next = {
+          ...settings,
+          app_policies: {
+            ...settings.app_policies,
+            [executable.toLowerCase()]: "ask",
+          },
+        };
+        await api.saveSettings(next);
+        setSettings(next);
+        await refresh();
+        setNotice("App permission added");
+      }
+      setQuickAction(null);
+      if (
+        action.kind === "new-note" ||
+        action.kind === "promote" ||
+        action.kind === "reload-note"
+      )
+        window.requestAnimationFrame(() => noteEditorRef.current?.focus());
     } catch (e) {
-      setNotice(errorText(e));
+      setActionError(errorText(e));
+    } finally {
+      setActionBusy(false);
     }
   };
   const decideCapture = async (allow: boolean) => {
@@ -428,6 +546,8 @@ export function App() {
           setPending(null);
           setSelection(null);
           setPreviewSize(null);
+        } else if (quickAction) {
+          if (!actionBusy) closeAction();
         } else if (searchOpen) setSearchOpen(false);
         else if (settingsOpen) setSettingsOpen(false);
         else if (helpOpen) setHelpOpen(false);
@@ -455,7 +575,7 @@ export function App() {
         }
         return;
       }
-      if (settingsOpen || helpOpen) return;
+      if (quickAction || settingsOpen || helpOpen) return;
       if ((event.ctrlKey || event.metaKey) && key === "k") {
         event.preventDefault();
         setSearchOpen(true);
@@ -491,13 +611,23 @@ export function App() {
       if (editable || event.altKey || event.ctrlKey || event.metaKey) return;
       if (key === "?") setHelpOpen(true);
       else if (key === "/") setSearchOpen(true);
-      else if (key === "1" || key === "2" || key === "3") {
-        setView((["Today", "Inbox", "Notes"] as View[])[Number(key) - 1]);
-        setSelectedCapture(null);
-        setSelectedNote(null);
-      } else if (key === "c") void invokeCapture(false);
+      else if (key === "1" || key === "2" || key === "3")
+        void changeView(
+          (["Today", "Inbox", "Notes"] as View[])[Number(key) - 1],
+        );
+      else if (key === "c") void invokeCapture(false);
       else if (key === "r") void invokeCapture(true);
-      else if (key === "n" && view === "Notes") void createNote();
+      else if (key === "n" && view === "Notes")
+        openAction({ kind: "new-note" });
+      else if (selectedCapture && key === "e") {
+        setFocusAnnotationId(selectedCapture.record.id);
+        setAnnotationFocusRequest((value) => value + 1);
+      } else if (selectedCapture && key === "p")
+        openAction({ kind: "promote", capture: selectedCapture.record });
+      else if (selectedCapture && key === "l")
+        openAction({ kind: "link", capture: selectedCapture.record });
+      else if (selectedCapture && event.key === "Delete")
+        openAction({ kind: "delete", capture: selectedCapture.record });
       else if (key === "j" || key === "k") {
         const list =
           view === "Notes"
@@ -612,11 +742,7 @@ export function App() {
             <button
               key={name}
               className={view === name ? "active" : ""}
-              onClick={() => {
-                setView(name);
-                setSelectedCapture(null);
-                setSelectedNote(null);
-              }}
+              onClick={() => void changeView(name)}
             >
               <span>
                 {name === "Today" ? "◷" : name === "Inbox" ? "▤" : "▧"}
@@ -704,7 +830,9 @@ export function App() {
             {view === "Notes" ? (
               <>
                 <div className="list-toolbar">
-                  <button onClick={() => void createNote()}>＋ New note</button>
+                  <button onClick={() => openAction({ kind: "new-note" })}>
+                    ＋ New note
+                  </button>
                   {!settings?.vault && (
                     <button onClick={() => void chooseVault()}>
                       Open vault
@@ -766,33 +894,31 @@ export function App() {
             {selectedCapture ? (
               <CaptureInspector
                 detail={selectedCapture}
-                notes={notes}
-                focusAnnotation={
+                focusAnnotationRequest={
                   focusAnnotationId === selectedCapture.record.id
+                    ? annotationFocusRequest
+                    : 0
                 }
                 onAnnotate={async (annotation) => {
                   await api.annotate(selectedCapture.record.id, annotation);
                   await showCapture(selectedCapture.record.id);
                   await refresh();
                 }}
-                onDelete={async () => {
-                  await api.deleteCapture(selectedCapture.record.id);
-                  setSelectedCapture(null);
-                  await refresh();
-                }}
-                onPromote={async (title) => {
-                  const note = await api.promote(
-                    selectedCapture.record.id,
-                    title,
-                  );
-                  await refresh();
-                  await showNote(note.path);
-                }}
-                onLink={async (path) => {
-                  await api.link(selectedCapture.record.id, path);
-                  await showCapture(selectedCapture.record.id);
-                  await refresh();
-                }}
+                onDelete={() =>
+                  openAction({
+                    kind: "delete",
+                    capture: selectedCapture.record,
+                  })
+                }
+                onPromote={() =>
+                  openAction({
+                    kind: "promote",
+                    capture: selectedCapture.record,
+                  })
+                }
+                onLink={() =>
+                  openAction({ kind: "link", capture: selectedCapture.record })
+                }
                 onOpenNote={(path) => void showNote(path)}
               />
             ) : selectedNote ? (
@@ -803,14 +929,29 @@ export function App() {
                     <h2>{selectedNote.title}</h2>
                     <p>{selectedNote.path}</p>
                   </div>
-                  <button
-                    className="primary"
-                    onClick={() => void saveCurrentNote()}
-                  >
-                    Save note
-                  </button>
+                  <div className="note-actions">
+                    {draft !== selectedNote.content && (
+                      <button
+                        onClick={() =>
+                          openAction({
+                            kind: "reload-note",
+                            path: selectedNote.path,
+                          })
+                        }
+                      >
+                        Reload from vault
+                      </button>
+                    )}
+                    <button
+                      className="primary"
+                      onClick={() => void saveCurrentNote()}
+                    >
+                      Save note
+                    </button>
+                  </div>
                 </div>
                 <textarea
+                  ref={noteEditorRef}
                   aria-label="Markdown editor"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
@@ -1122,21 +1263,7 @@ export function App() {
             <div className="settings-group">
               <div className="group-heading">
                 <strong>App permissions</strong>
-                <button
-                  onClick={() => {
-                    const exe = window.prompt(
-                      "Executable path (for example C:\\Program Files\\Browser\\browser.exe)",
-                    );
-                    if (exe)
-                      void updateSettings({
-                        ...settings,
-                        app_policies: {
-                          ...settings.app_policies,
-                          [exe.toLowerCase()]: "ask",
-                        },
-                      });
-                  }}
-                >
+                <button onClick={() => openAction({ kind: "add-app" })}>
                   ＋ Add app
                 </button>
               </div>
@@ -1212,6 +1339,12 @@ export function App() {
               <kbd>/ or Ctrl K</kbd>
               <span>Save note</span>
               <kbd>Ctrl S</kbd>
+              <span>Annotate capture</span>
+              <kbd>E</kbd>
+              <span>Promote / link capture</span>
+              <kbd>P / L</kbd>
+              <span>Delete capture</span>
+              <kbd>Delete</kbd>
               <span>New note in Notes</span>
               <kbd>N</kbd>
               <span>Close dialog</span>
@@ -1225,14 +1358,232 @@ export function App() {
           </div>
         </div>
       )}
+      {quickAction && (
+        <QuickActionDialog
+          key={`${quickAction.kind}-${"capture" in quickAction ? quickAction.capture.id : ""}`}
+          action={quickAction}
+          notes={notes}
+          busy={actionBusy}
+          error={actionError}
+          onClose={closeAction}
+          onSubmit={(value) => void submitAction(value)}
+        />
+      )}
+    </div>
+  );
+}
+
+function QuickActionDialog({
+  action,
+  notes,
+  busy,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  action: QuickAction;
+  notes: Note[];
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onSubmit: (value: string) => void;
+}) {
+  const initialValue =
+    action.kind === "promote"
+      ? action.capture.window_title || action.capture.application
+      : "";
+  const [value, setValue] = useState(initialValue);
+  const [activeNote, setActiveNote] = useState(0);
+  const dialogRef = useRef<HTMLFormElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const filteredNotes = useMemo(() => {
+    if (action.kind !== "link") return [];
+    return matchingNotes(notes, value);
+  }, [action.kind, notes, value]);
+  useEffect(() => setActiveNote(0), [value]);
+  useEffect(() => {
+    if (action.kind === "delete" || action.kind === "reload-note")
+      dialogRef.current
+        ?.querySelector<HTMLButtonElement>(".danger-confirm")
+        ?.focus();
+    else {
+      inputRef.current?.focus();
+      if (action.kind === "promote") inputRef.current?.select();
+    }
+  }, [action.kind]);
+  const title = {
+    "new-note": "Create a note",
+    promote: "Promote capture",
+    link: "Link to a note",
+    delete: "Delete capture?",
+    "reload-note": "Reload from vault?",
+    "add-app": "Add app permission",
+  }[action.kind];
+  const confirm = {
+    "new-note": "Create note",
+    promote: "Promote",
+    link: "Link capture",
+    delete: "Delete capture",
+    "reload-note": "Discard edits and reload",
+    "add-app": "Add app",
+  }[action.kind];
+  return (
+    <div
+      className="modal-backdrop quick-action-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+    >
+      <form
+        ref={dialogRef}
+        className="quick-action-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onSubmit={(event) => {
+          event.preventDefault();
+          onSubmit(
+            action.kind === "link"
+              ? (filteredNotes[activeNote]?.path ?? "")
+              : value.trim(),
+          );
+        }}
+        onKeyDown={(event) => {
+          if (
+            action.kind === "link" &&
+            (event.key === "ArrowDown" || event.key === "ArrowUp")
+          ) {
+            event.preventDefault();
+            setActiveNote((index) =>
+              Math.max(
+                0,
+                Math.min(
+                  filteredNotes.length - 1,
+                  index + (event.key === "ArrowDown" ? 1 : -1),
+                ),
+              ),
+            );
+          }
+          if (event.key === "Tab") {
+            const focusable = Array.from(
+              dialogRef.current?.querySelectorAll<HTMLElement>(
+                "input:not(:disabled), button:not(:disabled)",
+              ) ?? [],
+            );
+            const first = focusable[0];
+            const last = focusable[focusable.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last?.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first?.focus();
+            }
+          }
+        }}
+      >
+        <div className="eyebrow">QUICK ACTION</div>
+        <h2>{title}</h2>
+        {"capture" in action && (
+          <p className="quick-action-context">
+            {action.capture.window_title || action.capture.application}
+          </p>
+        )}
+        {action.kind === "delete" || action.kind === "reload-note" ? (
+          <p className="quick-action-description">
+            {action.kind === "delete"
+              ? "This removes the image, extracted text, archive record, and search entry. The daily ledger will update."
+              : "This discards your unsaved edits and loads the current Markdown file from the vault."}
+          </p>
+        ) : (
+          <>
+            <label htmlFor="quick-action-input">
+              {action.kind === "link"
+                ? "Find a note"
+                : action.kind === "add-app"
+                  ? "Executable path"
+                  : "Note title"}
+            </label>
+            <input
+              id="quick-action-input"
+              ref={inputRef}
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+              placeholder={
+                action.kind === "add-app"
+                  ? "/usr/bin/application"
+                  : "Type to continue…"
+              }
+              disabled={busy}
+            />
+          </>
+        )}
+        {action.kind === "link" && (
+          <div
+            className="quick-note-list"
+            role="listbox"
+            aria-label="Matching notes"
+          >
+            {filteredNotes.map((note, index) => (
+              <button
+                type="button"
+                role="option"
+                aria-selected={index === activeNote}
+                className={index === activeNote ? "active-result" : ""}
+                key={note.path}
+                onMouseEnter={() => setActiveNote(index)}
+                onClick={() => onSubmit(note.path)}
+                disabled={busy}
+              >
+                <strong>{note.title}</strong>
+                <small>{note.path}</small>
+              </button>
+            ))}
+            {filteredNotes.length === 0 && (
+              <p>
+                {notes.length
+                  ? "No matching notes."
+                  : "No notes in this vault yet."}
+              </p>
+            )}
+          </div>
+        )}
+        {error && (
+          <p className="quick-action-error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="modal-actions">
+          <button type="button" onClick={onClose} disabled={busy}>
+            Cancel <kbd>Esc</kbd>
+          </button>
+          <button
+            type="submit"
+            className={
+              action.kind === "delete" || action.kind === "reload-note"
+                ? "danger-confirm"
+                : "primary"
+            }
+            disabled={
+              busy ||
+              (action.kind === "link"
+                ? filteredNotes.length === 0
+                : action.kind !== "delete" &&
+                  action.kind !== "reload-note" &&
+                  !value.trim())
+            }
+          >
+            {busy ? "Working…" : confirm}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
 
 function CaptureInspector({
   detail,
-  notes,
-  focusAnnotation,
+  focusAnnotationRequest,
   onAnnotate,
   onDelete,
   onPromote,
@@ -1240,12 +1591,11 @@ function CaptureInspector({
   onOpenNote,
 }: {
   detail: CaptureDetail;
-  notes: Note[];
-  focusAnnotation: boolean;
+  focusAnnotationRequest: number;
   onAnnotate: (value: string) => Promise<void>;
-  onDelete: () => Promise<void>;
-  onPromote: (title: string) => Promise<void>;
-  onLink: (path: string) => Promise<void>;
+  onDelete: () => void;
+  onPromote: () => void;
+  onLink: () => void;
   onOpenNote: (path: string) => void;
 }) {
   const [annotation, setAnnotation] = useState(detail.record.annotation);
@@ -1255,30 +1605,14 @@ function CaptureInspector({
     [detail.record.id, detail.record.annotation],
   );
   useEffect(() => {
-    if (focusAnnotation) {
+    if (focusAnnotationRequest) {
       annotationRef.current?.scrollIntoView({
         behavior: "smooth",
         block: "center",
       });
       annotationRef.current?.focus();
     }
-  }, [focusAnnotation, detail.record.id]);
-  const promote = () => {
-    const title = window.prompt(
-      "New note title",
-      detail.record.window_title || detail.record.application,
-    );
-    if (title) void onPromote(title);
-  };
-  const link = () => {
-    const path = window.prompt(
-      `Link to note path:\n${notes
-        .map((n) => n.path)
-        .slice(0, 15)
-        .join("\n")}`,
-    );
-    if (path) void onLink(path);
-  };
+  }, [focusAnnotationRequest, detail.record.id]);
   return (
     <div className="inspector">
       <div className="detail-heading">
@@ -1292,19 +1626,13 @@ function CaptureInspector({
         </div>
       </div>
       <div className="capture-actions">
-        <button onClick={promote}>＋ Promote to note</button>
-        <button onClick={link}>↗ Link to note</button>
-        <button
-          className="danger"
-          onClick={() => {
-            if (
-              window.confirm(
-                "Delete this capture, image, extracted text, and search entries?",
-              )
-            )
-              void onDelete();
-          }}
-        >
+        <button onClick={onPromote}>
+          ＋ Promote to note <kbd>P</kbd>
+        </button>
+        <button onClick={onLink}>
+          ↗ Link to note <kbd>L</kbd>
+        </button>
+        <button className="danger" onClick={onDelete}>
           Delete
         </button>
       </div>
@@ -1336,6 +1664,15 @@ function CaptureInspector({
           ref={annotationRef}
           value={annotation}
           onChange={(e) => setAnnotation(e.target.value)}
+          onKeyDown={(event) => {
+            if (
+              (event.ctrlKey || event.metaKey) &&
+              event.key.toLowerCase() === "s"
+            ) {
+              event.preventDefault();
+              void onAnnotate(annotation);
+            }
+          }}
           placeholder="Why did this matter?"
         />
         <button onClick={() => void onAnnotate(annotation)}>
@@ -1491,11 +1828,13 @@ export function SearchOverlay() {
 export function CaptureToast() {
   const [capture, setCapture] = useState<CaptureOutcome | null>(null);
   const [error, setError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(() => {
     let cancelled = false;
     const listener = listen<CaptureOutcome>("capture-committed", (event) => {
       setCapture(event.payload);
       setError("");
+      setConfirmDelete(false);
     });
     void listener
       .then(() => api.latestToast())
@@ -1535,7 +1874,6 @@ export function CaptureToast() {
   };
   const deleteCapture = async () => {
     if (!capture?.id) return;
-    if (!window.confirm("Delete this capture and its extracted text?")) return;
     try {
       await api.deleteCapture(capture.id);
       await api.hideToast(capture.id);
@@ -1559,15 +1897,38 @@ export function CaptureToast() {
         {error || capture?.window_title || "Saved locally"}
       </div>
       <div className="capture-toast-buttons">
-        <button onClick={() => void openCapture(true)} disabled={!capture?.id}>
-          Annotate
-        </button>
-        <button onClick={() => void openCapture(false)} disabled={!capture?.id}>
-          Open
-        </button>
-        <button onClick={() => void deleteCapture()} disabled={!capture?.id}>
-          Delete
-        </button>
+        {confirmDelete ? (
+          <>
+            <button onClick={() => setConfirmDelete(false)}>Cancel</button>
+            <button
+              onClick={() => void deleteCapture()}
+              disabled={!capture?.id}
+            >
+              Confirm delete
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              onClick={() => void openCapture(true)}
+              disabled={!capture?.id}
+            >
+              Annotate
+            </button>
+            <button
+              onClick={() => void openCapture(false)}
+              disabled={!capture?.id}
+            >
+              Open
+            </button>
+            <button
+              onClick={() => setConfirmDelete(true)}
+              disabled={!capture?.id}
+            >
+              Delete
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

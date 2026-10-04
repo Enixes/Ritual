@@ -9,7 +9,7 @@
     "build": "tsc && vite build",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"*.json\" \"*.md\" \"src-tauri/*.json\" \"src-tauri/capabilities/*.json\" \".github/workflows/*.yml\"",
     "tauri": "tauri",
-    "test": "node tests/selection.test.mjs && cargo test --manifest-path src-tauri/Cargo.toml"
+    "test": "node tests/selection.test.mjs && node tests/quick-action.test.mjs && cargo test --manifest-path src-tauri/Cargo.toml"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",
