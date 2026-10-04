@@ -1599,6 +1599,8 @@ function CaptureInspector({
   onOpenNote: (path: string) => void;
 }) {
   const [annotation, setAnnotation] = useState(detail.record.annotation);
+  const [annotationError, setAnnotationError] = useState("");
+  const [savingAnnotation, setSavingAnnotation] = useState(false);
   const annotationRef = useRef<HTMLTextAreaElement>(null);
   useEffect(
     () => setAnnotation(detail.record.annotation),
@@ -1613,6 +1615,18 @@ function CaptureInspector({
       annotationRef.current?.focus();
     }
   }, [focusAnnotationRequest, detail.record.id]);
+  const saveAnnotation = async () => {
+    if (savingAnnotation) return;
+    setSavingAnnotation(true);
+    setAnnotationError("");
+    try {
+      await onAnnotate(annotation);
+    } catch (error) {
+      setAnnotationError(errorText(error));
+    } finally {
+      setSavingAnnotation(false);
+    }
+  };
   return (
     <div className="inspector">
       <div className="detail-heading">
@@ -1670,14 +1684,22 @@ function CaptureInspector({
               event.key.toLowerCase() === "s"
             ) {
               event.preventDefault();
-              void onAnnotate(annotation);
+              void saveAnnotation();
             }
           }}
           placeholder="Why did this matter?"
         />
-        <button onClick={() => void onAnnotate(annotation)}>
-          Save annotation
+        <button
+          onClick={() => void saveAnnotation()}
+          disabled={savingAnnotation}
+        >
+          {savingAnnotation ? "Saving…" : "Save annotation"}
         </button>
+        {annotationError && (
+          <p className="inline-error" role="alert">
+            {annotationError}
+          </p>
+        )}
       </div>
       {detail.record.linked_note && (
         <div className="section">

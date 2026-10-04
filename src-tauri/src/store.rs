@@ -29,6 +29,12 @@ pub struct Store {
     _lock: fs::File,
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = self._lock.unlock();
+    }
+}
+
 impl Store {
     pub fn open(root: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -457,8 +463,8 @@ fn acquire_lock(root: &Path) -> Result<fs::File, String> {
         .truncate(false)
         .open(root.join("archive.lock"))
         .map_err(|e| e.to_string())?;
-    file.try_lock().map_err(|_| {
-        "Ritual archive is already open; use the app in the system tray".to_string()
+    file.try_lock().map_err(|error| {
+        format!("Ritual archive is already open; use the app in the system tray ({error})")
     })?;
     Ok(file)
 }
@@ -558,7 +564,8 @@ mod tests {
         assert!(acquire_lock(&first.root).is_err());
         let root = first.root.clone();
         drop(first);
-        assert!(acquire_lock(&root).is_ok());
+        let reopened = acquire_lock(&root);
+        assert!(reopened.is_ok(), "{reopened:?}");
     }
     #[test]
     fn encrypted_capture_search_and_delete() {

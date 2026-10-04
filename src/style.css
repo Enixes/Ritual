@@ -521,6 +521,10 @@ select:focus-visible {
   color: #9aa098;
   font-size: 12px;
 }
+.inline-error {
+  color: #a0443d;
+  font-size: 12px;
+}
 .section .text-link {
   border: 0;
   background: none;
