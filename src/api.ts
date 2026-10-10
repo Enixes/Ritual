@@ -6,6 +6,12 @@ import type {
   CaptureOutcome,
   CaptureRecord,
   Note,
+  Task,
+  TaskChanges,
+  DaySummary,
+  CalendarDay,
+  Reflection,
+  ShortcutStatus,
   SearchHit,
   Settings,
 } from "./types";
@@ -30,9 +36,24 @@ export const api = {
     invoke<SearchHit[]>("search", { query, scope }),
   settings: () => invoke<Settings>("get_settings"),
   shortcutWarning: () => invoke<string | null>("shortcut_warning"),
+  shortcutStatus: () => invoke<ShortcutStatus[]>("shortcut_status"),
+  rebindShortcuts: () => invoke<void>("rebind_shortcuts"),
   saveSettings: (settings: Settings) =>
     invoke<void>("save_settings", { settings }),
   listNotes: () => invoke<Note[]>("list_notes"),
+  listTasks: () => invoke<Task[]>("list_tasks"),
+  createTask: (changes: TaskChanges) =>
+    invoke<Task>("create_task", { changes }),
+  updateTask: (original: Task, changes: TaskChanges) =>
+    invoke<Task>("update_task", { original, changes }),
+  daySummary: (date: string) => invoke<DaySummary>("day_summary", { date }),
+  calendarRange: (start: string, end: string) =>
+    invoke<CalendarDay[]>("calendar_range", { start, end }),
+  saveDailyReflection: (
+    date: string,
+    value: Reflection,
+    expected: Reflection,
+  ) => invoke<Reflection>("save_daily_reflection", { date, value, expected }),
   readNote: (path: string) => invoke<Note>("read_note", { path }),
   saveNote: (path: string, content: string, expectedContent: string) =>
     invoke<Note>("save_note", { path, content, expectedContent }),

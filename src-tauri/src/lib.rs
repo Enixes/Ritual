@@ -4,6 +4,7 @@ mod knowledge;
 mod model;
 mod platform;
 mod store;
+mod tasks;
 
 use base64::Engine;
 use chrono::{Local, Utc};
@@ -22,6 +23,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use tasks::{CalendarDay, DaySummary, Reflection, Task, TaskChanges};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -35,8 +37,42 @@ struct AppState {
     pending: Mutex<Option<PendingCapture>>,
     capture_in_progress: AtomicBool,
     shortcut_warning: Mutex<Option<String>>,
+    shortcut_status: Mutex<Vec<ShortcutStatus>>,
     latest_toast: Mutex<Option<CaptureOutcome>>,
     shortcut_generation: AtomicU64,
+    #[cfg(target_os = "linux")]
+    shortcut_worker: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct ShortcutStatus {
+    id: String,
+    state: String,
+    trigger: String,
+    detail: Option<String>,
+}
+
+fn shortcut_statuses(settings: &Settings, state: &str) -> Vec<ShortcutStatus> {
+    [
+        ("capture", &settings.capture_shortcut),
+        ("region", &settings.region_shortcut),
+        ("search", &settings.search_shortcut),
+    ]
+    .into_iter()
+    .map(|(id, trigger)| ShortcutStatus {
+        id: id.into(),
+        state: state.into(),
+        trigger: trigger.clone(),
+        detail: None,
+    })
+    .collect()
+}
+
+fn publish_shortcuts(app: &tauri::AppHandle, statuses: Vec<ShortcutStatus>) {
+    if let Ok(mut current) = app.state::<AppState>().shortcut_status.lock() {
+        *current = statuses.clone();
+    }
+    let _ = app.emit("shortcut-status", statuses);
 }
 
 struct PendingCapture {
@@ -196,6 +232,28 @@ fn start_capture(app: &tauri::AppHandle, region: bool) -> Result<CaptureOutcome,
         return Ok(outcome);
     }
     commit_raw(app, raw)
+}
+fn capture_from_shortcut(app: &tauri::AppHandle, region: bool) {
+    let failure = match start_capture(app, region) {
+        Ok(outcome) if ["committed", "ask", "select-region"].contains(&outcome.status.as_str()) => {
+            None
+        }
+        Ok(outcome) => Some(format!("Capture {}", outcome.status)),
+        Err(error) => Some(error),
+    };
+    if let Some(error) = failure {
+        let _ = app.emit("capture-failed", &error);
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        let _ = app
+            .notification()
+            .builder()
+            .title("Ritual could not capture")
+            .body("Open Ritual for details")
+            .show();
+    }
 }
 fn commit_raw(app: &tauri::AppHandle, raw: platform::RawCapture) -> Result<CaptureOutcome, String> {
     let state = app.state::<AppState>();
@@ -552,6 +610,55 @@ fn search(query: String, scope: String, state: State<AppState>) -> Result<Vec<Se
     let store = state.store.lock().map_err(|e| e.to_string())?;
     search_store(&store, &query, &scope)
 }
+#[tauri::command]
+fn list_tasks(state: State<AppState>) -> Result<Vec<Task>, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    tasks::list(&store)
+}
+#[tauri::command]
+fn create_task(changes: TaskChanges, state: State<AppState>) -> Result<Task, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    tasks::create(&store, changes)
+}
+#[tauri::command]
+fn update_task(
+    original: Task,
+    changes: TaskChanges,
+    state: State<AppState>,
+) -> Result<Task, String> {
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    tasks::update(&store, original, changes)
+}
+#[tauri::command]
+fn day_summary(date: String, state: State<AppState>) -> Result<DaySummary, String> {
+    let date = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|_| "Invalid date")?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    tasks::summary(&store, date)
+}
+#[tauri::command]
+fn calendar_range(
+    start: String,
+    end: String,
+    state: State<AppState>,
+) -> Result<Vec<CalendarDay>, String> {
+    let start =
+        chrono::NaiveDate::parse_from_str(&start, "%Y-%m-%d").map_err(|_| "Invalid start date")?;
+    let end =
+        chrono::NaiveDate::parse_from_str(&end, "%Y-%m-%d").map_err(|_| "Invalid end date")?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    tasks::calendar_range(&store, start, end)
+}
+#[tauri::command]
+fn save_daily_reflection(
+    date: String,
+    value: Reflection,
+    expected: Reflection,
+    state: State<AppState>,
+) -> Result<Reflection, String> {
+    let date = chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map_err(|_| "Invalid date")?;
+    let store = state.store.lock().map_err(|e| e.to_string())?;
+    tasks::save_reflection(&store, date, value, expected)
+}
 fn search_store(store: &store::Store, query: &str, scope: &str) -> Result<Vec<SearchHit>, String> {
     if !["All", "Recall", "Knowledge"].contains(&scope) {
         return Err("Invalid search scope".into());
@@ -622,6 +729,40 @@ fn search_store(store: &store::Store, query: &str, scope: &str) -> Result<Vec<Se
                 && !after.as_ref().is_some_and(|v| day <= v.as_str())
         });
         hits.extend(notes);
+        let terms: Vec<String> = text_query
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        for task in tasks::list(store)? {
+            if !terms
+                .iter()
+                .all(|term| task.text.to_lowercase().contains(term))
+            {
+                continue;
+            }
+            let day = task
+                .scheduled
+                .clone()
+                .or(task.due.clone())
+                .unwrap_or_default();
+            if before.as_ref().is_some_and(|v| day.as_str() >= v.as_str())
+                || after.as_ref().is_some_and(|v| day.as_str() <= v.as_str())
+            {
+                continue;
+            }
+            hits.push(SearchHit {
+                kind: "task".into(),
+                id: format!("{}#task={}", task.path, task.id),
+                title: task.text,
+                subtitle: format!("Task · {}", task.path),
+                snippet: format!(
+                    "{} · {}",
+                    if task.completed { "Completed" } else { "Open" },
+                    if day.is_empty() { "Undated" } else { &day }
+                ),
+                timestamp: task.completed_at.unwrap_or(day),
+            });
+        }
     }
     hits.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
     Ok(hits)
@@ -641,6 +782,34 @@ fn shortcut_warning(state: State<AppState>) -> Result<Option<String>, String> {
         .lock()
         .map_err(|e| e.to_string())?
         .clone())
+}
+#[tauri::command]
+fn shortcut_status(state: State<AppState>) -> Result<Vec<ShortcutStatus>, String> {
+    Ok(state
+        .shortcut_status
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone())
+}
+#[tauri::command]
+fn rebind_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
+    let settings = app
+        .state::<AppState>()
+        .store
+        .lock()
+        .map_err(|e| e.to_string())?
+        .read_settings()?;
+    if !uses_wayland_portal() {
+        app.global_shortcut()
+            .unregister_all()
+            .map_err(|e| e.to_string())?;
+    }
+    let warnings = register_shortcuts(&app, &settings);
+    if warnings.is_empty() {
+        Ok(())
+    } else {
+        Err(warnings.join(" · "))
+    }
 }
 #[tauri::command]
 fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
@@ -734,6 +903,8 @@ fn save_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String
         if !warnings.is_empty() {
             *state.shortcut_warning.lock().map_err(|e| e.to_string())? = Some(warnings.join(" · "));
         }
+    } else {
+        publish_shortcuts(&app, shortcut_statuses(&settings, "bound"));
     }
     if !ledger_errors.is_empty() {
         let _ = app.emit("ledger-error", ledger_errors.join("; "));
@@ -753,6 +924,11 @@ fn uses_wayland_portal() -> bool {
 fn register_shortcuts(app: &tauri::AppHandle, settings: &Settings) -> Vec<String> {
     #[cfg(target_os = "linux")]
     if uses_wayland_portal() {
+        if let Ok(mut warning) = app.state::<AppState>().shortcut_warning.lock() {
+            *warning = None;
+        }
+        let _ = app.emit("shortcut-warning", Option::<String>::None);
+        publish_shortcuts(app, shortcut_statuses(settings, "pending"));
         wayland_shortcuts::start(app.clone(), settings.clone());
         return Vec::new();
     }
@@ -775,6 +951,17 @@ fn register_shortcuts(app: &tauri::AppHandle, settings: &Settings) -> Vec<String
     {
         warnings.push(format!("Search shortcut unavailable: {error}"));
     }
+    let mut statuses = shortcut_statuses(settings, "bound");
+    for status in &mut statuses {
+        if let Some(warning) = warnings
+            .iter()
+            .find(|warning| warning.to_lowercase().starts_with(&status.id))
+        {
+            status.state = "unavailable".into();
+            status.detail = Some(warning.clone());
+        }
+    }
+    publish_shortcuts(app, statuses);
     warnings
 }
 
@@ -828,19 +1015,41 @@ mod wayland_shortcuts {
             .shortcut_generation
             .fetch_add(1, Ordering::AcqRel)
             + 1;
-        tauri::async_runtime::spawn(async move {
-            let result = run(&app, &settings, generation).await;
+        let state = app.state::<AppState>();
+        if let Ok(mut worker) = state.shortcut_worker.lock() {
+            if let Some(previous) = worker.take() {
+                previous.abort();
+            }
+        }
+        let worker_app = app.clone();
+        let handle = tauri::async_runtime::spawn(async move {
+            let result = run(&worker_app, &settings, generation).await;
             if let Err(error) = result {
-                let state = app.state::<AppState>();
+                let state = worker_app.state::<AppState>();
                 if state.shortcut_generation.load(Ordering::Acquire) == generation {
+                    let state_name = if error.to_lowercase().contains("cancel")
+                        || error.to_lowercase().contains("denied")
+                    {
+                        "denied"
+                    } else {
+                        "unavailable"
+                    };
+                    let mut statuses = shortcut_statuses(&settings, state_name);
+                    for status in &mut statuses {
+                        status.detail = Some(error.clone());
+                    }
+                    publish_shortcuts(&worker_app, statuses);
                     let warning = format!("Wayland shortcuts unavailable: {error}");
                     if let Ok(mut slot) = state.shortcut_warning.lock() {
                         *slot = Some(warning.clone());
                     }
-                    let _ = app.emit("shortcut-warning", Some(warning));
+                    let _ = worker_app.emit("shortcut-warning", Some(warning));
                 }
             }
         });
+        if let Ok(mut worker) = state.shortcut_worker.lock() {
+            *worker = Some(handle);
+        };
     }
 
     async fn run(
@@ -851,11 +1060,21 @@ mod wayland_shortcuts {
         let capture_trigger = portal_trigger(&settings.capture_shortcut)?;
         let region_trigger = portal_trigger(&settings.region_shortcut)?;
         let search_trigger = portal_trigger(&settings.search_shortcut)?;
-        let portal = GlobalShortcuts::new().await.map_err(|e| e.to_string())?;
+        let connection = ashpd::zbus::Connection::session()
+            .await
+            .map_err(|e| format!("Could not connect to the desktop portal bus: {e}"))?;
+        let app_id = ashpd::AppID::try_from(app.config().identifier.as_str())
+            .map_err(|e| format!("Invalid desktop application ID: {e}"))?;
+        ashpd::register_host_app_with_connection(connection.clone(), app_id)
+            .await
+            .map_err(|e| format!("Could not register Ritual's desktop application ID: {e}"))?;
+        let portal = GlobalShortcuts::with_connection(connection)
+            .await
+            .map_err(|e| format!("Could not open the global shortcut portal: {e}"))?;
         let session = portal
             .create_session(Default::default())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Could not create a global shortcut session: {e}"))?;
         let shortcuts = [
             NewShortcut::new("capture", "Capture active window")
                 .preferred_trigger(Some(capture_trigger.as_str())),
@@ -867,16 +1086,26 @@ mod wayland_shortcuts {
         let request = portal
             .bind_shortcuts(&session, &shortcuts, None, BindShortcutsOptions::default())
             .await
-            .map_err(|e| e.to_string())?;
-        let bound = request.response().map_err(|e| e.to_string())?;
-        if !["capture", "region", "search"].iter().all(|id| {
-            bound
+            .map_err(|e| format!("Could not send the global shortcut request: {e}"))?;
+        let bound = request
+            .response()
+            .map_err(|e| format!("Desktop rejected the shortcut request: {e}"))?;
+        let mut statuses = shortcut_statuses(settings, "unavailable");
+        for status in &mut statuses {
+            if let Some(shortcut) = bound
                 .shortcuts()
                 .iter()
-                .any(|shortcut| shortcut.id() == *id)
-        }) {
-            let _ = session.close().await;
-            return Err("the desktop did not bind both shortcuts".into());
+                .find(|item| item.id() == status.id.as_str())
+            {
+                if shortcut.trigger_description().trim().is_empty() {
+                    status.detail = Some("The desktop did not assign a key combination".into());
+                } else {
+                    status.state = "bound".into();
+                    status.trigger = shortcut.trigger_description().into();
+                }
+            } else {
+                status.detail = Some("The desktop did not bind this shortcut".into());
+            }
         }
         if app
             .state::<AppState>()
@@ -884,10 +1113,21 @@ mod wayland_shortcuts {
             .load(Ordering::Acquire)
             == generation
         {
+            publish_shortcuts(app, statuses.clone());
+            let warning = statuses
+                .iter()
+                .find(|status| status.state != "bound")
+                .map(|status| {
+                    format!(
+                        "{} shortcut unavailable: {}",
+                        status.id,
+                        status.detail.as_deref().unwrap_or("not assigned")
+                    )
+                });
             if let Ok(mut slot) = app.state::<AppState>().shortcut_warning.lock() {
-                *slot = None;
+                *slot = warning.clone();
             }
-            let _ = app.emit("shortcut-warning", Option::<String>::None);
+            let _ = app.emit("shortcut-warning", warning);
         }
         let mut activated = portal
             .receive_activated()
@@ -905,20 +1145,14 @@ mod wayland_shortcuts {
             }
             match tokio::time::timeout(Duration::from_millis(300), activated.next()).await {
                 Ok(Some(event)) if event.shortcut_id() == "capture" => {
+                    eprintln!("Ritual shortcut activated: capture");
                     let handle = app.clone();
-                    std::thread::spawn(move || {
-                        if let Err(error) = start_capture(&handle, false) {
-                            let _ = handle.emit("capture-failed", error);
-                        }
-                    });
+                    std::thread::spawn(move || capture_from_shortcut(&handle, false));
                 }
                 Ok(Some(event)) if event.shortcut_id() == "region" => {
+                    eprintln!("Ritual shortcut activated: region");
                     let handle = app.clone();
-                    std::thread::spawn(move || {
-                        if let Err(error) = start_capture(&handle, true) {
-                            let _ = handle.emit("capture-failed", error);
-                        }
-                    });
+                    std::thread::spawn(move || capture_from_shortcut(&handle, true));
                 }
                 Ok(Some(event)) if event.shortcut_id() == "search" => {
                     if let Some(window) = app.get_webview_window("search") {
@@ -1079,10 +1313,10 @@ fn open_overlay_result(app: tauri::AppHandle, kind: String, id: String) -> Resul
         window.set_focus().map_err(|e| e.to_string())?;
     }
     app.emit(
-        if kind == "capture" {
-            "open-capture"
-        } else {
-            "open-note"
+        match kind.as_str() {
+            "capture" => "open-capture",
+            "task" => "open-task",
+            _ => "open-note",
         },
         id,
     )
@@ -1126,17 +1360,7 @@ pub fn run() {
                             == Some(shortcut)
                         {
                             let handle = app.clone();
-                            std::thread::spawn(move || {
-                                if let Err(error) = start_capture(&handle, false) {
-                                    let _ = handle.emit("capture-failed", &error);
-                                    let _ = handle
-                                        .notification()
-                                        .builder()
-                                        .title("Ritual could not capture")
-                                        .body("Open Ritual for details")
-                                        .show();
-                                }
-                            });
+                            std::thread::spawn(move || capture_from_shortcut(&handle, false));
                         }
                         if tauri_plugin_global_shortcut::Shortcut::from_str(
                             &settings.region_shortcut,
@@ -1146,17 +1370,7 @@ pub fn run() {
                             == Some(shortcut)
                         {
                             let handle = app.clone();
-                            std::thread::spawn(move || {
-                                if let Err(error) = start_capture(&handle, true) {
-                                    let _ = handle.emit("capture-failed", &error);
-                                    let _ = handle
-                                        .notification()
-                                        .builder()
-                                        .title("Ritual could not select a region")
-                                        .body("Open Ritual for details")
-                                        .show();
-                                }
-                            });
+                            std::thread::spawn(move || capture_from_shortcut(&handle, true));
                         }
                         if tauri_plugin_global_shortcut::Shortcut::from_str(
                             &settings.search_shortcut,
@@ -1187,8 +1401,11 @@ pub fn run() {
                 pending: Mutex::new(None),
                 capture_in_progress: AtomicBool::new(false),
                 shortcut_warning: Mutex::new(None),
+                shortcut_status: Mutex::new(Vec::new()),
                 latest_toast: Mutex::new(None),
                 shortcut_generation: AtomicU64::new(0),
+                #[cfg(target_os = "linux")]
+                shortcut_worker: Mutex::new(None),
             });
             let show = MenuItem::with_id(app, "show", "Open Ritual", true, None::<&str>)?;
             let pause =
@@ -1286,8 +1503,16 @@ pub fn run() {
             annotate_capture,
             delete_capture,
             search,
+            list_tasks,
+            create_task,
+            update_task,
+            day_summary,
+            calendar_range,
+            save_daily_reflection,
             get_settings,
             shortcut_warning,
+            shortcut_status,
+            rebind_shortcuts,
             save_settings,
             list_notes,
             read_note,
@@ -1407,6 +1632,19 @@ mod tests {
             .unwrap()
             .is_empty());
         assert!(search_store(&store, "Chronicle", "Invalid").is_err());
+        knowledge::save_note(
+            &store,
+            "Tasks.md",
+            "- [ ] Review quarterly plan [due:: 2026-10-05]\n",
+        )
+        .unwrap();
+        assert!(search_store(&store, "quarterly", "Knowledge")
+            .unwrap()
+            .iter()
+            .any(|hit| hit.kind == "task"));
+        assert!(search_store(&store, "quarterly", "Recall")
+            .unwrap()
+            .is_empty());
 
         link_capture_in_store(&store, "capture1", "Ideas.md").unwrap();
         link_capture_in_store(&store, "capture1", "Ideas.md").unwrap();

@@ -11,6 +11,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { moveRegion } from "./selection";
 import { matchingNotes, newNoteFromTitle } from "./quickAction";
+import { TaskWorkspace } from "./TaskWorkspace";
 import type {
   ArchiveStatus,
   Bounds,
@@ -20,16 +21,24 @@ import type {
   Note,
   SearchHit,
   Settings,
+  Task,
+  TaskChanges,
+  DaySummary,
+  Reflection,
+  ShortcutStatus,
 } from "./types";
 
-type View = "Today" | "Inbox" | "Notes";
+type View = "Tasks" | "Calendar" | "Inbox" | "Notes";
 type Scope = "All" | "Recall" | "Knowledge";
 type QuickAction =
   | { kind: "new-note" }
   | { kind: "promote" | "link" | "delete"; capture: CaptureRecord }
   | { kind: "reload-note"; path: string }
   | { kind: "add-app" };
-const localDate = () => new Date().toLocaleDateString("sv-SE");
+const localDate = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+};
 const time = (value: string) => {
   const d = new Date(value);
   return Number.isNaN(d.getTime())
@@ -52,11 +61,20 @@ export function App() {
   const [passphrase, setPassphrase] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [unlocking, setUnlocking] = useState(false);
-  const [view, setView] = useState<View>("Today");
+  const [view, setView] = useState<View>("Tasks");
   const [records, setRecords] = useState<CaptureRecord[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [daySummary, setDaySummary] = useState<DaySummary | null>(null);
+  const [focusedTask, setFocusedTask] = useState<{
+    id: string;
+    nonce: number;
+  } | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [shortcutWarning, setShortcutWarning] = useState<string | null>(null);
+  const [shortcutStatuses, setShortcutStatuses] = useState<ShortcutStatus[]>(
+    [],
+  );
   const [selectedCapture, setSelectedCapture] = useState<CaptureDetail | null>(
     null,
   );
@@ -93,6 +111,7 @@ export function App() {
   const imageRef = useRef<HTMLImageElement>(null);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const selectedCaptureIdRef = useRef<string | null>(null);
+  const lastDayRef = useRef(localDate());
   const noteDraftRef = useRef<{ note: Note | null; content: string }>({
     note: null,
     content: "",
@@ -106,16 +125,30 @@ export function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextRecords, nextSettings, warning] = await Promise.all([
+      const [nextRecords, nextSettings, warning, statuses] = await Promise.all([
         api.listCaptures(),
         api.settings(),
         api.shortcutWarning(),
+        api.shortcutStatus(),
       ]);
       setRecords(nextRecords);
       setSettings(nextSettings);
       setShortcutWarning(warning);
-      if (nextSettings.vault) setNotes(await api.listNotes());
-      else setNotes([]);
+      setShortcutStatuses(statuses);
+      if (nextSettings.vault) {
+        const [nextNotes, nextTasks, summary] = await Promise.all([
+          api.listNotes(),
+          api.listTasks(),
+          api.daySummary(localDate()),
+        ]);
+        setNotes(nextNotes);
+        setTasks(nextTasks);
+        setDaySummary(summary);
+      } else {
+        setNotes([]);
+        setTasks([]);
+        setDaySummary(null);
+      }
     } catch (e) {
       setNotice(errorText(e));
     }
@@ -129,6 +162,23 @@ export function App() {
       })
       .catch((error) => setNotice(errorText(error)));
   }, [refresh]);
+  useEffect(() => {
+    const onFocus = () => {
+      if (archiveStatus && !archiveStatus.locked) void refresh();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [archiveStatus?.locked, refresh]);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const day = localDate();
+      if (day !== lastDayRef.current) {
+        lastDayRef.current = day;
+        if (archiveStatus && !archiveStatus.locked) void refresh();
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [archiveStatus?.locked, refresh]);
   useEffect(() => {
     const unlisteners = [
       listen<CaptureOutcome>("capture-pending", (e) => {
@@ -160,6 +210,9 @@ export function App() {
       listen<string | null>("shortcut-warning", (e) =>
         setShortcutWarning(e.payload),
       ),
+      listen<ShortcutStatus[]>("shortcut-status", (e) =>
+        setShortcutStatuses(e.payload),
+      ),
       listen<string>("open-capture", (e) => {
         void showCapture(e.payload);
       }),
@@ -168,6 +221,9 @@ export function App() {
       }),
       listen<string>("open-note", (e) => {
         void showNote(e.payload);
+      }),
+      listen<string>("open-task", (e) => {
+        void openTask(e.payload.split("#task=")[1] || "");
       }),
     ];
     return () => {
@@ -232,12 +288,8 @@ export function App() {
     }
   }, [notice]);
 
-  const today = useMemo(
-    () => records.filter((r) => r.captured_at.slice(0, 10) === localDate()),
-    [records],
-  );
   const inbox = useMemo(() => records.filter((r) => !r.linked_note), [records]);
-  const items = view === "Today" ? today : inbox;
+  const items = inbox;
   const persistDraft = async () => {
     const { note, content } = noteDraftRef.current;
     if (!note || note.content === content) return true;
@@ -260,6 +312,14 @@ export function App() {
     setSelectedCapture(null);
     setSelectedNote(null);
   };
+  const openTask = async (id: string) => {
+    if (!(await persistDraft())) return;
+    setSelectedCapture(null);
+    setSelectedNote(null);
+    setFocusedTask({ id, nonce: Date.now() });
+    setView("Tasks");
+    setSearchOpen(false);
+  };
   const invokeCapture = async (region: boolean) => {
     try {
       const result = region
@@ -280,6 +340,7 @@ export function App() {
     if (!(await persistDraft())) return;
     try {
       setSelectedCapture(await api.getCapture(id));
+      if (view === "Tasks" || view === "Calendar") setView("Inbox");
       setFocusAnnotationId(annotate ? id : null);
       if (annotate) setAnnotationFocusRequest((value) => value + 1);
       setSelectedNote(null);
@@ -486,6 +547,37 @@ export function App() {
     if (typeof path === "string" && settings)
       await updateSettings({ ...settings, vault: path });
   };
+  const createTask = async (changes: TaskChanges) => {
+    try {
+      await api.createTask(changes);
+      await refresh();
+    } catch (error) {
+      setNotice(`Could not create task: ${errorText(error)}`);
+      throw error;
+    }
+  };
+  const updateTask = async (original: Task, changes: TaskChanges) => {
+    try {
+      await api.updateTask(original, changes);
+      await refresh();
+    } catch (error) {
+      setNotice(`Could not update task: ${errorText(error)}`);
+      throw error;
+    }
+  };
+  const saveReflection = async (
+    day: string,
+    value: Reflection,
+    expected: Reflection,
+  ) => {
+    try {
+      await api.saveDailyReflection(day, value, expected);
+      await refresh();
+    } catch (error) {
+      setNotice(`Could not save reflection: ${errorText(error)}`);
+      throw error;
+    }
+  };
   const doExport = async () => {
     const parent = await open({ directory: true, multiple: false });
     if (typeof parent !== "string") return;
@@ -498,7 +590,9 @@ export function App() {
   };
   const onSearchHit = (hit: SearchHit) => {
     if (hit.kind === "capture") void showCapture(hit.id);
-    else void showNote(hit.id);
+    else if (hit.kind === "task") {
+      void openTask(hit.id.split("#task=")[1] || "");
+    } else void showNote(hit.id);
   };
   const onWikiClick = (target: string) => {
     if (target.startsWith("ritual:capture:"))
@@ -611,9 +705,9 @@ export function App() {
       if (editable || event.altKey || event.ctrlKey || event.metaKey) return;
       if (key === "?") setHelpOpen(true);
       else if (key === "/") setSearchOpen(true);
-      else if (key === "1" || key === "2" || key === "3")
+      else if (["1", "2", "3", "4"].includes(key))
         void changeView(
-          (["Today", "Inbox", "Notes"] as View[])[Number(key) - 1],
+          (["Tasks", "Calendar", "Notes", "Inbox"] as View[])[Number(key) - 1],
         );
       else if (key === "c") void invokeCapture(false);
       else if (key === "r") void invokeCapture(true);
@@ -628,7 +722,10 @@ export function App() {
         openAction({ kind: "link", capture: selectedCapture.record });
       else if (selectedCapture && event.key === "Delete")
         openAction({ kind: "delete", capture: selectedCapture.record });
-      else if (key === "j" || key === "k") {
+      else if (
+        (view === "Inbox" || view === "Notes") &&
+        (key === "j" || key === "k")
+      ) {
         const list =
           view === "Notes"
             ? notes.map((note) => note.path)
@@ -738,18 +835,32 @@ export function App() {
           </div>
         </div>
         <nav aria-label="Primary views">
-          {(["Today", "Inbox", "Notes"] as View[]).map((name) => (
+          {(["Tasks", "Calendar", "Notes", "Inbox"] as View[]).map((name) => (
             <button
               key={name}
               className={view === name ? "active" : ""}
               onClick={() => void changeView(name)}
             >
               <span>
-                {name === "Today" ? "◷" : name === "Inbox" ? "▤" : "▧"}
+                {name === "Tasks"
+                  ? "✓"
+                  : name === "Calendar"
+                    ? "▦"
+                    : name === "Inbox"
+                      ? "▤"
+                      : "▧"}
               </span>
               {name}
               {name === "Inbox" && <em>{inbox.length}</em>}
-              <kbd>{name === "Today" ? "1" : name === "Inbox" ? "2" : "3"}</kbd>
+              <kbd>
+                {name === "Tasks"
+                  ? "1"
+                  : name === "Calendar"
+                    ? "2"
+                    : name === "Notes"
+                      ? "3"
+                      : "4"}
+              </kbd>
             </button>
           ))}
         </nav>
@@ -802,207 +913,248 @@ export function App() {
             {shortcutWarning}
           </button>
         )}
-        <div className="workspace">
-          <section className="list-pane">
-            <div className="pane-header">
-              <div className="eyebrow">
-                {view === "Today"
-                  ? new Date().toLocaleDateString([], {
-                      weekday: "long",
-                      month: "long",
-                      day: "numeric",
-                    })
-                  : view === "Inbox"
-                    ? "CAPTURE FIRST, THINK LATER"
+        {!shortcutWarning &&
+          shortcutStatuses.some((status) => status.state === "pending") && (
+            <button
+              className="shortcut-warning"
+              onClick={() => setSettingsOpen(true)}
+            >
+              Desktop shortcuts are waiting for permission. Open Settings to see
+              their status.
+            </button>
+          )}
+        {view === "Tasks" || view === "Calendar" ? (
+          <TaskWorkspace
+            mode={view}
+            tasks={tasks}
+            focusedTask={focusedTask}
+            summary={daySummary}
+            notes={notes}
+            records={records}
+            vault={!!settings?.vault}
+            onCreate={createTask}
+            onUpdate={updateTask}
+            onReflection={saveReflection}
+            onOpenNote={(path) => void showNote(path)}
+            onOpenCapture={(id) => void showCapture(id)}
+            onChooseVault={() => void chooseVault()}
+            onRefresh={refresh}
+          />
+        ) : (
+          <div className="workspace">
+            <section className="list-pane">
+              <div className="pane-header">
+                <div className="eyebrow">
+                  {view === "Inbox"
+                    ? "CAPTURED CONTEXT"
                     : settings?.vault
                       ? "YOUR MARKDOWN VAULT"
                       : "NO VAULT OPEN"}
-              </div>
-              <h1>{view}</h1>
-              <p>
-                {view === "Today"
-                  ? "A clear record of what you captured today."
-                  : view === "Inbox"
-                    ? "Unprocessed captures waiting for your thoughts."
-                    : "Ideas and knowledge you chose to keep."}
-              </p>
-            </div>
-            {view === "Notes" ? (
-              <>
-                <div className="list-toolbar">
-                  <button onClick={() => openAction({ kind: "new-note" })}>
-                    ＋ New note
-                  </button>
-                  {!settings?.vault && (
-                    <button onClick={() => void chooseVault()}>
-                      Open vault
-                    </button>
-                  )}
                 </div>
-                {notes.map((note) => (
-                  <button
-                    className={`list-item ${selectedNote?.path === note.path ? "selected" : ""}`}
-                    key={note.path}
-                    onClick={() => void showNote(note.path)}
-                  >
-                    <span className="item-icon note-icon">▧</span>
-                    <span className="item-copy">
-                      <strong>{note.title}</strong>
-                      <small>{note.path}</small>
-                    </span>
-                  </button>
-                ))}
-              </>
-            ) : (
-              <>
-                {items.map((record) => (
-                  <button
-                    className={`list-item ${selectedCapture?.record.id === record.id ? "selected" : ""}`}
-                    key={record.id}
-                    onClick={() => void showCapture(record.id)}
-                  >
-                    <span className="item-icon">▣</span>
-                    <span className="item-copy">
-                      <strong>
-                        {record.window_title || record.application}
-                      </strong>
-                      <small>
-                        {record.application} · {date(record.captured_at)} at{" "}
-                        {time(record.captured_at)}
-                      </small>
-                      {record.annotation && (
-                        <span className="item-annotation">
-                          {record.annotation}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                ))}
-                {items.length === 0 && (
-                  <div className="empty-list">
-                    {view === "Today"
-                      ? "No captures today yet."
-                      : "Your inbox is clear."}
-                    <br />
-                    <span>Use the capture button or your global shortcut.</span>
-                  </div>
-                )}
-              </>
-            )}
-          </section>
-          <section className="detail-pane">
-            {selectedCapture ? (
-              <CaptureInspector
-                detail={selectedCapture}
-                focusAnnotationRequest={
-                  focusAnnotationId === selectedCapture.record.id
-                    ? annotationFocusRequest
-                    : 0
-                }
-                onAnnotate={async (annotation) => {
-                  await api.annotate(selectedCapture.record.id, annotation);
-                  await showCapture(selectedCapture.record.id);
-                  await refresh();
-                }}
-                onDelete={() =>
-                  openAction({
-                    kind: "delete",
-                    capture: selectedCapture.record,
-                  })
-                }
-                onPromote={() =>
-                  openAction({
-                    kind: "promote",
-                    capture: selectedCapture.record,
-                  })
-                }
-                onLink={() =>
-                  openAction({ kind: "link", capture: selectedCapture.record })
-                }
-                onOpenNote={(path) => void showNote(path)}
-              />
-            ) : selectedNote ? (
-              <div className="note-editor">
-                <div className="detail-heading">
-                  <div>
-                    <div className="eyebrow">KNOWLEDGE · MARKDOWN</div>
-                    <h2>{selectedNote.title}</h2>
-                    <p>{selectedNote.path}</p>
-                  </div>
-                  <div className="note-actions">
-                    {draft !== selectedNote.content && (
-                      <button
-                        onClick={() =>
-                          openAction({
-                            kind: "reload-note",
-                            path: selectedNote.path,
-                          })
-                        }
-                      >
-                        Reload from vault
+                <h1>{view}</h1>
+                <p>
+                  {view === "Inbox"
+                    ? "Selected moments waiting for your thoughts."
+                    : "Ideas and knowledge you chose to keep."}
+                </p>
+              </div>
+              {view === "Notes" ? (
+                <>
+                  <div className="list-toolbar">
+                    <button onClick={() => openAction({ kind: "new-note" })}>
+                      ＋ New note
+                    </button>
+                    {!settings?.vault && (
+                      <button onClick={() => void chooseVault()}>
+                        Open vault
                       </button>
                     )}
+                  </div>
+                  {notes.map((note) => (
                     <button
-                      className="primary"
-                      onClick={() => void saveCurrentNote()}
+                      className={`list-item ${selectedNote?.path === note.path ? "selected" : ""}`}
+                      key={note.path}
+                      onClick={() => void showNote(note.path)}
                     >
-                      Save note
+                      <span className="item-icon note-icon">▧</span>
+                      <span className="item-copy">
+                        <strong>{note.title}</strong>
+                        <small>{note.path}</small>
+                      </span>
                     </button>
+                  ))}
+                </>
+              ) : (
+                <>
+                  {items.map((record) => (
+                    <button
+                      className={`list-item ${selectedCapture?.record.id === record.id ? "selected" : ""}`}
+                      key={record.id}
+                      onClick={() => void showCapture(record.id)}
+                    >
+                      <span className="item-icon">▣</span>
+                      <span className="item-copy">
+                        <strong>
+                          {record.window_title || record.application}
+                        </strong>
+                        <small>
+                          {record.application} · {date(record.captured_at)} at{" "}
+                          {time(record.captured_at)}
+                        </small>
+                        {record.annotation && (
+                          <span className="item-annotation">
+                            {record.annotation}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  ))}
+                  {items.length === 0 && (
+                    <div className="empty-list">
+                      Your inbox is clear.
+                      <br />
+                      <span>
+                        Use the capture button or your global shortcut.
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+            <section className="detail-pane">
+              {selectedCapture ? (
+                <CaptureInspector
+                  detail={selectedCapture}
+                  focusAnnotationRequest={
+                    focusAnnotationId === selectedCapture.record.id
+                      ? annotationFocusRequest
+                      : 0
+                  }
+                  onAnnotate={async (annotation) => {
+                    await api.annotate(selectedCapture.record.id, annotation);
+                    await showCapture(selectedCapture.record.id);
+                    await refresh();
+                  }}
+                  onDelete={() =>
+                    openAction({
+                      kind: "delete",
+                      capture: selectedCapture.record,
+                    })
+                  }
+                  onPromote={() =>
+                    openAction({
+                      kind: "promote",
+                      capture: selectedCapture.record,
+                    })
+                  }
+                  onLink={() =>
+                    openAction({
+                      kind: "link",
+                      capture: selectedCapture.record,
+                    })
+                  }
+                  onOpenNote={(path) => void showNote(path)}
+                />
+              ) : selectedNote ? (
+                <div className="note-editor">
+                  <div className="detail-heading">
+                    <div>
+                      <div className="eyebrow">KNOWLEDGE · MARKDOWN</div>
+                      <h2>{selectedNote.title}</h2>
+                      <p>{selectedNote.path}</p>
+                    </div>
+                    <div className="note-actions">
+                      <button
+                        onClick={() => {
+                          const expected = daySummary?.today_reflection ?? {
+                            highlights: "",
+                            improve_tomorrow: "",
+                            source_revision: null,
+                          };
+                          const line = `- [[${selectedNote.path.replace(/\.md$/, "")}]]`;
+                          if (!expected.highlights.split("\n").includes(line)) {
+                            void saveReflection(
+                              localDate(),
+                              {
+                                ...expected,
+                                highlights: [expected.highlights.trim(), line]
+                                  .filter(Boolean)
+                                  .join("\n"),
+                              },
+                              expected,
+                            ).catch(() => {});
+                          }
+                        }}
+                      >
+                        Pin highlight
+                      </button>
+                      {draft !== selectedNote.content && (
+                        <button
+                          onClick={() =>
+                            openAction({
+                              kind: "reload-note",
+                              path: selectedNote.path,
+                            })
+                          }
+                        >
+                          Reload from vault
+                        </button>
+                      )}
+                      <button
+                        className="primary"
+                        onClick={() => void saveCurrentNote()}
+                      >
+                        Save note
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    ref={noteEditorRef}
+                    aria-label="Markdown editor"
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    spellCheck={false}
+                  />
+                  <div className="wikilinks">
+                    <strong>Links in this note</strong>
+                    {[...draft.matchAll(/\[\[([^\]]+)\]\]/g)].map(
+                      (match, index) => (
+                        <button
+                          key={`${match[1]}-${index}`}
+                          onClick={() => onWikiClick(match[1].split("|")[0])}
+                        >
+                          ↗ {match[1]}
+                        </button>
+                      ),
+                    )}
                   </div>
                 </div>
-                <textarea
-                  ref={noteEditorRef}
-                  aria-label="Markdown editor"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  spellCheck={false}
-                />
-                <div className="wikilinks">
-                  <strong>Links in this note</strong>
-                  {[...draft.matchAll(/\[\[([^\]]+)\]\]/g)].map(
-                    (match, index) => (
-                      <button
-                        key={`${match[1]}-${index}`}
-                        onClick={() => onWikiClick(match[1].split("|")[0])}
-                      >
-                        ↗ {match[1]}
-                      </button>
-                    ),
+              ) : (
+                <div className="welcome">
+                  <div className="welcome-mark">◌</div>
+                  <h2>
+                    {view === "Inbox"
+                      ? "Everything starts with a capture."
+                      : "Your notes, in your own folder."}
+                  </h2>
+                  <p>
+                    {view === "Notes"
+                      ? "Open an existing Markdown vault to begin."
+                      : "Choose an item on the left to inspect its source and decide what to keep."}
+                  </p>
+                  {view === "Notes" && !settings?.vault && (
+                    <button
+                      className="primary"
+                      onClick={() => void chooseVault()}
+                    >
+                      Open Markdown vault
+                    </button>
                   )}
                 </div>
-              </div>
-            ) : view === "Today" ? (
-              <TodayDashboard
-                records={today}
-                notes={notes}
-                vault={!!settings?.vault}
-                onOpenNote={(path) => void showNote(path)}
-              />
-            ) : (
-              <div className="welcome">
-                <div className="welcome-mark">◌</div>
-                <h2>
-                  {view === "Inbox"
-                    ? "Everything starts with a capture."
-                    : "Your notes, in your own folder."}
-                </h2>
-                <p>
-                  {view === "Notes"
-                    ? "Open an existing Markdown vault to begin."
-                    : "Choose an item on the left to inspect its source and decide what to keep."}
-                </p>
-                {view === "Notes" && !settings?.vault && (
-                  <button
-                    className="primary"
-                    onClick={() => void chooseVault()}
-                  >
-                    Open Markdown vault
-                  </button>
-                )}
-              </div>
-            )}
-          </section>
-        </div>
+              )}
+            </section>
+          </div>
+        )}
       </main>
       {notice && (
         <div className="toast" role="status">
@@ -1262,6 +1414,38 @@ export function App() {
             </label>
             <div className="settings-group">
               <div className="group-heading">
+                <strong>Desktop shortcut status</strong>
+                <button
+                  onClick={() =>
+                    void api
+                      .rebindShortcuts()
+                      .then(() => setNotice("Shortcut binding requested"))
+                      .catch((error) => setNotice(errorText(error)))
+                  }
+                >
+                  Rebind
+                </button>
+              </div>
+              {shortcutStatuses.map((status) => (
+                <div className="setting-row" key={status.id}>
+                  <span>
+                    <strong>
+                      {status.id === "region"
+                        ? "Select region"
+                        : status.id === "capture"
+                          ? "Capture window"
+                          : "Search"}
+                    </strong>
+                    <small>{status.detail || status.trigger}</small>
+                  </span>
+                  <span className={`shortcut-state ${status.state}`}>
+                    {status.state}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="settings-group">
+              <div className="group-heading">
                 <strong>App permissions</strong>
                 <button onClick={() => openAction({ kind: "add-app" })}>
                   ＋ Add app
@@ -1327,10 +1511,16 @@ export function App() {
             <div className="eyebrow">KEYBOARD FIRST</div>
             <h2>Move through Ritual</h2>
             <div className="shortcut-grid">
-              <span>Today / Inbox / Notes</span>
-              <kbd>1 / 2 / 3</kbd>
+              <span>Tasks / Calendar / Notes / Inbox</span>
+              <kbd>1 / 2 / 3 / 4</kbd>
               <span>Next / previous item</span>
               <kbd>J / K</kbd>
+              <span>New task in Tasks</span>
+              <kbd>N</kbd>
+              <span>Complete selected task</span>
+              <kbd>Space</kbd>
+              <span>Schedule / due / priority</span>
+              <kbd>S / D / P</kbd>
               <span>Capture window</span>
               <kbd>C</kbd>
               <span>Select region</span>
@@ -1952,77 +2142,6 @@ export function CaptureToast() {
           </>
         )}
       </div>
-    </div>
-  );
-}
-
-function TodayDashboard({
-  records,
-  notes,
-  vault,
-  onOpenNote,
-}: {
-  records: CaptureRecord[];
-  notes: Note[];
-  vault: boolean;
-  onOpenNote: (path: string) => void;
-}) {
-  const todaysNotes = notes.filter(
-    (note) =>
-      note.modified_at &&
-      new Date(note.modified_at).toLocaleDateString("sv-SE") === localDate(),
-  );
-  const dailyPath = `Daily/${localDate()}.md`;
-  return (
-    <div className="today-dashboard">
-      <div className="eyebrow">DAILY HUB</div>
-      <h2>
-        {new Date().toLocaleDateString([], {
-          weekday: "long",
-          month: "long",
-          day: "numeric",
-        })}
-      </h2>
-      <p>Your day, grounded in what you captured.</p>
-      <div className="today-stats">
-        <div>
-          <strong>{records.length}</strong>
-          <span>captures</span>
-        </div>
-        <div>
-          <strong>{todaysNotes.length}</strong>
-          <span>notes touched</span>
-        </div>
-      </div>
-      <div className="section">
-        <h3>Today's notes</h3>
-        {todaysNotes.length ? (
-          todaysNotes.map((note) => (
-            <button
-              className="today-note"
-              key={note.path}
-              onClick={() => onOpenNote(note.path)}
-            >
-              ▧ {note.title}
-              <small>{note.path}</small>
-            </button>
-          ))
-        ) : (
-          <p className="muted">No notes touched today.</p>
-        )}
-      </div>
-      {vault && records.length > 0 && (
-        <div className="section">
-          <h3>Daily ledger</h3>
-          <p className="muted">
-            This section is generated from your captures and updates after
-            annotation or deletion.
-          </p>
-          <button className="today-note" onClick={() => onOpenNote(dailyPath)}>
-            ↗ Open {dailyPath}
-          </button>
-        </div>
-      )}
     </div>
   );
 }
