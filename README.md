@@ -2,10 +2,9 @@
   <img src="src-tauri/icons/icon.png" width="74" height="74" alt="">
 </p>
 
-<h1 align="center">Ritual</h1>
+<h1 align="center">Ritual: your thought companion</h1>
 
-<p align="center"><strong>Plan today. Keep what you learned.</strong></p>
-<p align="center">A keyboard-first Linux desktop app for daily tasks, Markdown notes, and intentional screen capture.</p>
+<p align="center">A local-first personal knowledge management (PKM) app for Linux. Capture what catches your attention, connect it to your notes, and find it when you need it.</p>
 <p align="center">
   <a href="https://github.com/Enixes/Ritual/actions/workflows/linux.yml"><img alt="Linux build and tests" src="https://github.com/Enixes/Ritual/actions/workflows/linux.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: MPL 2.0" src="https://img.shields.io/badge/license-MPL--2.0-3d6c56"></a>
@@ -19,15 +18,15 @@
 
 ## Why Ritual?
 
-A Markdown checklist is easy to write and easy to forget. Ritual reads the checkboxes already in your notes and gives them a daily view: what you planned, what’s due, and what carried over. At the end of the day, record what went well and what you want to improve tomorrow. When something on screen belongs with that work, save just the window or region you choose, then annotate it or link it to a note.
+A useful idea rarely starts in a notes app. It might be a line in a report, a detail on screen, or a thought you want to revisit tomorrow. Ritual gives you a place to keep those pieces, link them to the work they belong to, and find them again through search.
 
-Your vault remains ordinary Markdown. Ritual keeps captures and their search index in a separate encrypted archive on the device.
+Open an existing Markdown vault to bring your notes, tasks, and daily reflections together. Save only the windows or regions you choose, then annotate a capture, link it to a note, or turn it into a new one. Your vault stays in ordinary Markdown; captures and their search index stay in a separate encrypted archive on your device.
 
 ## A day in Ritual
 
 1. **Plan.** Open an existing vault. Tasks shows today’s work and overdue items, with undated work in Backlog. Give a checkbox a scheduled date, a deadline, a priority, or a recurrence. Calendar puts dated tasks next to their daily and linked notes.
 2. **Keep the evidence.** Capture the foreground window or select a region. Set per-app capture rules to **Allow**, **Ask**, or **Deny**. Annotate a saved capture, link it to an existing note, or promote it into a new Markdown note.
-3. **Reflect and find it later.** Review yesterday’s completions and highlights, pick one thing to improve tomorrow, and search across tasks, notes, and captured text. **Recall** searches captures; **Knowledge** searches the vault.
+3. **Reflect and find it later.** Write down what you learned, see what you finished, and leave yourself a thought to pick up tomorrow. Search across notes, tasks, and captured text. **Recall** searches captures; **Knowledge** searches the vault.
 
 | Calendar                                                                                                                                                  | Capture inbox                                                                                                                                                |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |

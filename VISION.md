@@ -1,6 +1,6 @@
-# Ritual product vision
+# Ritual: your thought companion
 
-Ritual is a fast, keyboard-first daily task and knowledge companion. It helps a person decide what needs doing today, see what they accomplished yesterday, and bring relevant notes and captures into the work. The interface should feel calm, sparse, and quick, with the speed and keyboard fluency users expect from tools such as Superhuman.
+Ritual is a local-first personal knowledge management app. It gives you a place to keep thoughts, notes, and selected screen captures, connect them to what you are working on, and pick them up again later. The interface should stay calm, quick, and usable from the keyboard.
 
 ## Interaction principles
 
