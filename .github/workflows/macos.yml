@@ -11,10 +11,27 @@ permissions:
 jobs:
   mac:
     runs-on: macos-26
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Select the existing release tag
+        id: release
+        if: github.event_name == 'push' && (github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-alpha]')))
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+          tag="v$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "$tag"
+          else
+            # A workflow fix on main can retry a failed publication without moving the tag.
+            git fetch --depth=1 origin "refs/tags/$tag:refs/tags/$tag"
+            git checkout --detach "refs/tags/$tag"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -39,7 +56,7 @@ jobs:
           app=src-tauri/target/release/bundle/macos/Ritual.app
           version=$(node -p 'require("./package.json").version')
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/ritual"
+          lipo "$app/Contents/MacOS/ritual" -verify_arch arm64
           zip="Ritual-$version-macos-arm64.zip"
           ditto -c -k --keepParent "$app" "$zip"
           shasum -a 256 "$zip" > "$zip.sha256"
@@ -51,13 +68,14 @@ jobs:
 
   publish-alpha:
     needs: mac
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: needs.mac.outputs.tag != ''
     runs-on: macos-26
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: refs/tags/${{ needs.mac.outputs.tag }}
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
@@ -66,12 +84,11 @@ jobs:
       - name: Publish the verified Mac prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.mac.outputs.tag }}
         run: |
-          version=$(node -p 'require("./package.json").version')
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
-          test "$GITHUB_REF_NAME" = "v$version"
+          version=${TAG#v}
           zip="Ritual-$version-macos-arm64.zip"
           (cd release && shasum -a 256 -c "$zip.sha256")
-          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
-            --title "Ritual for Mac · $version" --notes-file "releases/$GITHUB_REF_NAME.md" \
+          gh release create "$TAG" --verify-tag --prerelease --latest=false \
+            --title "Ritual for Mac · $version" --notes-file "releases/$TAG.md" \
             "release/$zip" "release/$zip.sha256"
