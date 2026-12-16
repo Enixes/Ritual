@@ -1,116 +1,72 @@
-<p align="center">
-  <img src="src-tauri/icons/icon.png" width="74" height="74" alt="">
-</p>
+# Ritual for Mac
 
-<h1 align="center">Ritual: your thought companion</h1>
+[Download the first Mac alpha](https://github.com/Enixes/Ritual/releases/tag/v0.1.0-alpha.1) · [Installation and known limitations](releases/v0.1.0-alpha.1.md)
 
-<p align="center">A local-first personal knowledge management (PKM) app for Linux. Capture what catches your attention, connect it to your notes, and find it when you need it.</p>
-<p align="center">
-  <a href="https://github.com/Enixes/Ritual/actions/workflows/linux.yml"><img alt="Linux build and tests" src="https://github.com/Enixes/Ritual/actions/workflows/linux.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: MPL 2.0" src="https://img.shields.io/badge/license-MPL--2.0-3d6c56"></a>
-  <a href="#desktop-support"><img alt="Linux-first, version 0.1" src="https://img.shields.io/badge/Linux-v0.1-4a5750"></a>
-</p>
-<p align="center">
-  <a href="#quick-start">Quick start</a> · <a href="#a-day-in-ritual">Walkthrough</a> · <a href="#how-it-works">Architecture</a> · <a href="#desktop-support">Desktop support</a>
-</p>
+Ritual opens to Today, a daily journal of your thoughts, writing, and commitments. Press Return to save a thought, choose Resume to return to your last sentence, or press **⌃⌥N** to write from another app.
 
-[![Ritual Tasks view showing today’s priorities, yesterday’s progress, and the daily reflection](docs/screenshots/tasks.webp)](docs/screenshots/tasks.webp)
+## Start writing
 
-## Why Ritual?
+On the first launch, choose your writing surface, notes folder, Quick Note shortcut, and optional voice capture, or select **Skip setup** to start with your current settings. You can revisit these choices with **Open setup…** in Writing settings. The first nonempty line names the file. Ritual saves after a short pause and keeps that filename as you edit. The sidebar searches names, paths, and note text. Click **Open Existing Folder…** to work with your own Markdown vault, including nested folders.
 
-A useful idea rarely starts in a notes app. It might be a line in a report, a detail on screen, or a thought you want to revisit tomorrow. Ritual gives you a place to keep those pieces, link them to the work they belong to, and find them again through search.
+The writing settings in the toolbar show the current folder and let you reveal it in Finder or change the Quick Note shortcut. By default, notes live in `~/Library/Application Support/app.ritual.desktop/Notes`. Notes are ordinary UTF-8 files. Dirty drafts and reading positions stay locally in the app's webview storage.
 
-Open an existing Markdown vault to bring your notes, tasks, and daily reflections together. Save only the windows or regions you choose, then annotate a capture, link it to a note, or turn it into a new one. Your vault stays in ordinary Markdown; captures and their search index stay in a separate encrypted archive on your device.
+| Shortcut | Action |
+| --- | --- |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 | Today / Notes / Tasks / Calendar |
+| ⌘N | Start a standalone note |
+| ⌘S | Save the current note |
+| ⌘F | Search the library |
+| ⌘, | Open writing settings |
+| ⌃⌥N | Open Quick Note from another app |
+| Hold ⌃⌥Space | Speak a thought and release to save it when voice capture is enabled |
+| ⌘Return | Save a quick note and return to the previous app |
+| Escape | Tuck away the quick draft |
 
-## A day in Ritual
+The editor styles Markdown while you write. Move the cursor onto a line to work with its syntax. If a file changes outside Ritual, choose **Save as Copy** to keep your version or **Use Disk Version** to load the external edit.
 
-1. **Plan.** Open an existing vault. Tasks shows today’s work and overdue items, with undated work in Backlog. Give a checkbox a scheduled date, a deadline, a priority, or a recurrence. Calendar puts dated tasks next to their daily and linked notes.
-2. **Keep the evidence.** Capture the foreground window or select a region. Set per-app capture rules to **Allow**, **Ask**, or **Deny**. Annotate a saved capture, link it to an existing note, or promote it into a new Markdown note.
-3. **Reflect and find it later.** Write down what you learned, see what you finished, and leave yourself a thought to pick up tomorrow. Search across notes, tasks, and captured text. **Recall** searches captures; **Knowledge** searches the vault.
+## Your daily ledger
 
-| Calendar                                                                                                                                                  | Capture inbox                                                                                                                                                |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [![Ritual Calendar showing scheduled and due tasks with the selected day’s linked notes](docs/screenshots/calendar.webp)](docs/screenshots/calendar.webp) | [![Ritual Inbox showing a selected screen capture with its source and annotation](docs/screenshots/capture-inbox.webp)](docs/screenshots/capture-inbox.webp) |
+**Today** brings your timeline, voice clippings, commitments, yesterday’s unfinished work, and reflection together. A thought entered here becomes a timestamped line in `Daily/YYYY-MM-DD.md`. Choose **Turn into note** to move it into a standalone file and leave a link in the journal. Quick Note and voice capture already create standalone files.
 
-_Screenshots show Ritual’s interface rendered with a sample vault and capture data._
+**Notes** returns to the previous note, caret, and scroll position. Select **History** to browse writing days, open a read-only version, copy its text, or restore it as a new note. Command-click a generated note link in a daily page to open its source.
 
-## Quick start
+**Tasks** finds Markdown checkboxes throughout the vault. Click the task text to edit it, the checkbox to complete it, or the source name to jump to the original line. The [task guide](TASKS.md) covers dates, repeats, and completion history.
 
-Use a Linux desktop with **Node.js 22.12+** (or Node 20.19+ on the 20.x line), **stable Rust**, and the [Tauri 2 Linux prerequisites](https://v2.tauri.app/start/prerequisites/). For screen capture, install the tools for your desktop listed [below](#desktop-support).
+**Calendar** shows writing days, plans, deadlines, and completions. Choose a day to read its journal, see a past version, or plan a task. Dates use the Mac’s local calendar. Existing notes get a labeled estimate from frontmatter or file metadata. Importing them does not create historical daily pages.
+
+### What stays in your folder
+
+Ritual updates its links and completions between `<!-- ritual:day:start -->` and `<!-- ritual:day:end -->`. Write your own material outside those markers. If you’re editing that daily note, automatic updates wait until you leave it.
+
+**Earlier text remains in the vault.** The hidden `.ritual/history/` folder contains a catalog and one Markdown version per edited day. A later save on the same day replaces that day’s version. Versions can include text you subsequently deleted. A sync or backup service that includes hidden folders may copy this history. Include it when moving a vault to preserve the date trail. Screenshots are linked separately and are not duplicated in snapshots.
+
+## Hold a thought
+
+On a supported Mac running macOS 26 or later, open **Writing settings → Voice capture** and turn on **Hold to speak**. Allow microphone access and let Ritual prepare the speech language for your Mac. The first download may need an internet connection. Choose **Try a disposable thought** to check the shortcut without saving a note.
+
+Point at something in another app, hold **⌃⌥Space**, speak, and release. A small ink mark responds when the microphone is listening. **Saved** means the Markdown file and any available clipping have reached the selected folder. Closing the writing window keeps both shortcuts available. **Start Ritual at login** opens quietly in the menu bar.
+
+**Include a pointer clipping** is a separate opt-in. It requires Screen Recording access and captures one 480 × 320-point region per hold. The region shifts inward near a display edge. Images live under `Attachments/Ritual/` and use relative Markdown links. Click the preview to open the PNG. Anything visible there, including sensitive text, can become part of the note. If the folder syncs, its images sync with it.
+
+Speech processing stays on the Mac. Ritual saves the transcript first. When supported, Apple Intelligence can add a short Context paragraph using the image or text recognized locally by Vision. A note opened or changed during generation gets a separate suggestion. If transcription or saving fails, use **Retry** or **Discard** above the editor. Pending recordings live in `~/Library/Application Support/app.ritual.desktop/Voice` until saved or discarded. Restore the original notes folder before retrying a failed write.
+
+## Build on a Mac
+
+Install Xcode Command Line Tools with the macOS 26 SDK or later (SDK 27 for image input), Node.js 22.14 or later, and stable Rust. In the project folder run:
 
 ```sh
-git clone https://github.com/Enixes/Ritual.git
-cd Ritual
 npm ci
 npm run tauri dev
 ```
 
-On first launch, set an archive passphrase of at least 12 characters. Ritual asks for it on each launch; there’s no recovery or plaintext archive mode. In **Settings**, choose a Markdown folder. An existing vault works as-is, or you can start with a new folder containing a Markdown checklist. See [task syntax and recurrence](TASKS.md).
-
-To build an AppImage, run `npm run tauri build`. Closing the main window leaves Ritual in the tray, where you can reopen it, pause capture, or quit.
-
-<details>
-<summary><strong>Keyboard shortcuts</strong></summary>
-
-| Shortcut                                                  | Action                                                                        |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| <kbd>1</kbd>–<kbd>4</kbd>                                 | Tasks, Calendar, Notes, Inbox                                                 |
-| <kbd>N</kbd>, <kbd>J</kbd>/<kbd>K</kbd>, <kbd>Space</kbd> | Add a task, move through tasks, complete the selected task                    |
-| <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>K</kbd>              | Search inside Ritual                                                          |
-| <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd>           | Open the global search overlay                                                |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>         | Capture the active window                                                     |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>R</kbd>             | Select a region; use arrows to move it, Shift+arrows to resize, Enter to save |
-| <kbd>E</kbd>, <kbd>L</kbd>, <kbd>P</kbd>                  | Annotate, link, or promote a selected capture                                 |
-| <kbd>?</kbd>                                              | Open the shortcut guide                                                       |
-
-Global shortcuts are configurable in Settings. Search supports `app:`, `before:`, and `after:` filters.
-
-</details>
-
-## Desktop support
-
-| Desktop          | Capture backend                                                                       | Status                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| X11              | EWMH window identity and ImageMagick’s `import`                                       | Linux target; window capture is exercised in CI under Xvfb                                      |
-| Hyprland Wayland | `hyprctl` and `grim`                                                                  | Linux target; see the live [acceptance checklist](QA.md)                                        |
-| KDE Wayland      | AT-SPI window identity and Spectacle’s active-window mode                             | Implemented; live acceptance still pending                                                      |
-| GNOME Wayland    | `gdbus` and GNOME Shell, with a Screenshot portal fallback if it offers Active Window | Experimental; direct capture can be denied and many portal backends do not expose Active Window |
-
-Non-Hyprland Wayland capture needs Python 3 with PyGObject/AT-SPI. KDE and GNOME also need `/dev/shm` for private screenshot staging. The Wayland GlobalShortcuts portal may prompt for permission; shortcut status and **Rebind** are in Settings. Install **Tesseract 5** for optional local OCR. macOS and Windows are outside the v0.1 support scope.
-
-## How it works
-
-The React/TypeScript interface talks to a Rust backend through Tauri 2. The backend keeps two types of data separate:
-
-```mermaid
-flowchart LR
-    A["Ritual · React and TypeScript"] --> B["Tauri · Rust"]
-    B --> C["Tasks and reflections"]
-    B --> D["Capture, OCR and search"]
-    C --> E["Your Markdown vault"]
-    D --> F["Encrypted local archive"]
-```
-
-| Where                      | What lives there                                                                                                                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Your Markdown vault**    | Checkbox tasks, notes, and daily reflections. New tasks and the capture ledger live in `Daily/YYYY-MM-DD.md`. Opening the vault doesn’t rewrite notes; saves check for changes made in another editor. |
-| **Ritual’s local archive** | Capture records, screenshots, extracted text, settings, and the search index. AES-256-GCM encrypts them at rest, with the Linux archive key derived using Argon2id.                                    |
-
-Ritual captures only on request. It refuses capture when the archive is locked or the active window cannot be identified reliably. X11 and Hyprland pipe screenshots without plaintext staging files. The Wayland Screenshot portal can create a temporary plaintext image outside Ritual’s archive; Ritual reads and removes the returned file before saving the encrypted capture. OCR runs asynchronously after the capture is saved. User-requested [exports](EXPORT.md) are plaintext by design. Deleting a capture removes it and its derived data from Ritual, but is not secure erasure of filesystem snapshots or SSD blocks.
-
-**Start with the code:** [Markdown task parsing](src-tauri/src/tasks.rs) · [window capture](src-tauri/src/platform.rs) · [archive encryption](src-tauri/src/crypto.rs) · [storage and search](src-tauri/src/store.rs) · [React interface](src/)
-
-## Development
+To test and build the local app:
 
 ```sh
-npm run build
 npm test
+npm run tauri build -- --bundles app
+open src-tauri/target/release/bundle/macos/Ritual.app
 ```
 
-The [Linux workflow](.github/workflows/linux.yml) also runs the locked Rust tests, checks X11 active-window capture under Xvfb, and builds the AppImage. For compositor-specific verification, follow [QA.md](QA.md).
+The Mac workflow builds and tests the writing release. The React editor and the Quick Note window share a Rust vault backend through Tauri. The existing Windows compatibility project has its own startup path. [Mac acceptance checks](QA.md) · [Product direction](VISION.md) · [License](LICENSE)
 
-Ritual v0.1 does not include continuous recording, cloud sync, AI, embeddings, or semantic search. [VISION.md](VISION.md) describes the keyboard-first direction and what a future evidence-linked question flow might look like.
-
-## License
-
-Ritual is licensed under the [Mozilla Public License 2.0](LICENSE). Dependencies retain their own licenses.
+The opening highlight uses one stroke from “1_Highlighter.wav” by 15GPanskaZacekSamuel, trimmed and mixed to mono. [Original recording on Freesound](https://freesound.org/people/15GPanskaZacekSamuel/sounds/461809/) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)

@@ -1,23 +1,19 @@
-# Ritual: your thought companion
+# Ritual for Mac
 
-Ritual is a local-first personal knowledge management app. It gives you a place to keep thoughts, notes, and selected screen captures, connect them to what you are working on, and pick them up again later. The interface should stay calm, quick, and usable from the keyboard.
+Ritual should make the distance between having a thought and writing it down as short as possible. The daily ledger connects what you wrote, what you planned, and what you finished. A date should bring back both your words and the notes they grew into.
 
-## Interaction principles
+## The writing surface
 
-- The primary loop is **plan → do → reflect → learn**. Every step should be reachable without a pointer.
-- Open an existing vault directly into Tasks after unlock. Today shows planned, due, and overdue work, progress, yesterday's accomplishments, and a focus for improvement. Calendar shows dated tasks and supporting notes. Notes and captures provide context rather than driving the home screen.
-- Global shortcuts bring Ritual to the current task. In-app shortcuts move through Tasks, Calendar, Notes, Inbox, search, and common actions. Show the relevant shortcut next to each action and provide one discoverable shortcut guide.
-- Keep the main surface visually quiet: a small set of views, one clear selection, and only the actions that matter for that selection. Search and capture should open quickly and return focus to the task.
-- Motion should communicate state. A selected screen region uses a subtle translucent fill and outline in Ritual's green palette. Honor reduced-motion preferences.
-- A capture is a record with timestamp, source application, window title, bounds, screenshot, and extracted text where available. The user can inspect, correct, link, promote, export, or delete it.
-- App permissions and pause apply before capture. Store sensitive capture data and its search index encrypted; do not save a plaintext archive or index as a fallback.
+A single ink stroke welcomes the first session. The page accepts typing as soon as the editor appears. Everyday launches open Today with the cursor in a new thought. Resume brings back the previous note, cursor, and scroll position. Warm paper, native controls, a system dark appearance, and reduced-motion support keep navigation familiar.
 
-## Selection capture
+## Ownership
 
-One global shortcut opens a screenshot of the active window for region selection. A pointer drag selects the area; arrow keys move the selection, Shift with arrow keys resizes it, Enter saves, and Escape cancels. The animated outline makes the chosen evidence visible before it becomes a record. The saved record retains its source and original screen bounds. OCR runs after encrypted persistence.
+The user chooses where their Markdown lives. Ritual preserves the source, detects conflicting edits, and keeps a recoverable draft when a save fails. Quick Note, voice capture, and the main window write into the same vault.
 
-## Questions over evidence
+## Hold a thought
 
-A later opt-in LLM integration should let the user ask questions about selected records and request cues or connections. Each answer should link back to the exact capture or note it used. The user chooses which records are in scope and whether any content leaves the device. The deterministic record and Markdown vault remain useful without an LLM.
+A held shortcut lets the writer speak without losing their place in another app. One optional pointer clipping grounds the thought in what they were seeing. Transcription, text recognition, and optional context generation happen on the Mac. The spoken words lead the note and remain intact when context is added.
 
-The current release focuses on a task-first daily workflow, vault-derived calendar, Markdown knowledge, and intentional encrypted capture. LLM answers, embeddings, agents, and semantic search remain later work.
+## Later releases
+
+Goals, external calendars, and assisted reviews are possible future milestones. The Windows compatibility implementation remains separate. Linux support is deferred to a later version.

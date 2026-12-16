@@ -1,6 +1,6 @@
 {
   "name": "ritual",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "license": "MPL-2.0",
   "private": true,
   "type": "module",
@@ -9,9 +9,14 @@
     "build": "tsc && vite build",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"*.json\" \"*.md\" \"src-tauri/*.json\" \"src-tauri/capabilities/*.json\" \".github/workflows/*.yml\"",
     "tauri": "tauri",
-    "test": "node tests/selection.test.mjs && node tests/quick-action.test.mjs && node tests/task-navigation.test.mjs && cargo test --manifest-path src-tauri/Cargo.toml"
+    "test": "node --experimental-strip-types --test && cargo test --locked --manifest-path src-tauri/Cargo.toml"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-markdown": "^6.5.3",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
     "@tauri-apps/api": "^2.8.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "react": "^19.1.0",

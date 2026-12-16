@@ -1,13 +1,9 @@
+use crate::vault::{atomic_note_write, checked_note};
 use crate::{
     model::{CaptureRecord, Note, SearchHit},
     store::Store,
 };
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-};
-use walkdir::WalkDir;
+use std::{fs, path::PathBuf};
 
 fn vault_path(store: &Store) -> Result<PathBuf, String> {
     let configured = store
@@ -20,124 +16,14 @@ fn vault_path(store: &Store) -> Result<PathBuf, String> {
     }
     path.canonicalize().map_err(|e| e.to_string())
 }
-fn checked_note(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    if relative.is_empty() || !relative.ends_with(".md") {
-        return Err("A Markdown note is required".into());
-    }
-    let rel = Path::new(relative);
-    if rel.is_absolute()
-        || rel
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return Err("Invalid note path".into());
-    }
-    let path = root.join(rel);
-    let parent = path.parent().ok_or("Invalid note path")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    if !parent
-        .canonicalize()
-        .map_err(|e| e.to_string())?
-        .starts_with(root)
-    {
-        return Err("Note escapes vault".into());
-    }
-    Ok(path)
-}
-fn atomic_note_write(path: &Path, content: &str) -> Result<(), String> {
-    let temp = path.with_extension(format!("md.tmp.{}", uuid::Uuid::now_v7()));
-    let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|e| e.to_string())?;
-        file.write_all(content.as_bytes())
-            .map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&temp, path).map_err(|e| e.to_string())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
-}
 pub fn list_notes(store: &Store) -> Result<Vec<Note>, String> {
-    let root = vault_path(store)?;
-    let mut notes = Vec::new();
-    for entry in WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if !entry.file_type().is_file()
-            || entry.path().extension().and_then(|s| s.to_str()) != Some("md")
-        {
-            continue;
-        }
-        let path = entry.path();
-        let content = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let relative = path
-            .strip_prefix(&root)
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let title = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Untitled")
-            .to_string();
-        let modified_at = fs::metadata(path)
-            .and_then(|m| m.modified())
-            .ok()
-            .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
-            .unwrap_or_default();
-        notes.push(Note {
-            path: relative,
-            title,
-            content,
-            modified_at,
-        });
-    }
-    notes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(notes)
+    crate::vault::list_notes(&vault_path(store)?)
 }
 pub fn read_note(store: &Store, path: &str) -> Result<Note, String> {
-    let root = vault_path(store)?;
-    let checked = checked_note(&root, path)?;
-    let canonical = checked.canonicalize().map_err(|e| e.to_string())?;
-    if !canonical.starts_with(&root) {
-        return Err("Note escapes vault".into());
-    }
-    let content = fs::read_to_string(&canonical).map_err(|e| e.to_string())?;
-    Ok(Note {
-        path: path.into(),
-        title: checked
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Untitled")
-            .into(),
-        content,
-        modified_at: fs::metadata(&canonical)
-            .and_then(|m| m.modified())
-            .ok()
-            .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339())
-            .unwrap_or_default(),
-    })
+    crate::vault::read_note(&vault_path(store)?, path)
 }
 pub fn save_note(store: &Store, path: &str, content: &str) -> Result<Note, String> {
-    let root = vault_path(store)?;
-    let checked = checked_note(&root, path)?;
-    if checked.exists()
-        && !checked
-            .canonicalize()
-            .map_err(|e| e.to_string())?
-            .starts_with(&root)
-    {
-        return Err("Note escapes vault".into());
-    }
-    atomic_note_write(&checked, content)?;
-    read_note(store, path)
+    crate::vault::save_note(&vault_path(store)?, path, content)
 }
 pub fn save_note_checked(
     store: &Store,
@@ -145,35 +31,10 @@ pub fn save_note_checked(
     content: &str,
     expected_content: &str,
 ) -> Result<Note, String> {
-    if read_note(store, path)?.content != expected_content {
-        return Err("Note changed outside Ritual. Reopen it before saving.".into());
-    }
-    save_note(store, path, content)
+    crate::vault::save_note_checked(&vault_path(store)?, path, content, expected_content)
 }
 pub fn create_note(store: &Store, path: &str, content: &str) -> Result<Note, String> {
-    let root = vault_path(store)?;
-    let checked = checked_note(&root, path)?;
-    let temp = checked.with_extension(format!("md.tmp.{}", uuid::Uuid::now_v7()));
-    let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|e| e.to_string())?;
-        file.write_all(content.as_bytes())
-            .map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        fs::hard_link(&temp, &checked).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                "A note with that title already exists".to_string()
-            } else {
-                e.to_string()
-            }
-        })
-    })();
-    let _ = fs::remove_file(&temp);
-    result?;
-    read_note(store, path)
+    crate::vault::create_note(&vault_path(store)?, path, content)
 }
 pub fn promote(store: &Store, record: &CaptureRecord, title: &str) -> Result<Note, String> {
     let stem: String = title

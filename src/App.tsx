@@ -1,3 +1,4 @@
+import { HandwrittenR } from "./writing/Icons";
 import {
   useCallback,
   useEffect,
@@ -58,9 +59,6 @@ export function App() {
   const [archiveStatus, setArchiveStatus] = useState<ArchiveStatus | null>(
     null,
   );
-  const [passphrase, setPassphrase] = useState("");
-  const [confirmation, setConfirmation] = useState("");
-  const [unlocking, setUnlocking] = useState(false);
   const [view, setView] = useState<View>("Tasks");
   const [records, setRecords] = useState<CaptureRecord[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
@@ -607,26 +605,6 @@ export function App() {
     }
   };
 
-  const unlock = async () => {
-    if (!archiveStatus || unlocking) return;
-    setUnlocking(true);
-    try {
-      await api.unlockArchive(
-        passphrase,
-        archiveStatus.needs_setup ? confirmation : undefined,
-      );
-      setPassphrase("");
-      setConfirmation("");
-      setArchiveStatus({ locked: false, needs_setup: false });
-      setNotice("");
-      await refresh();
-    } catch (error) {
-      setNotice(errorText(error));
-    } finally {
-      setUnlocking(false);
-    }
-  };
-
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const key = event.key.toLowerCase();
@@ -751,84 +729,16 @@ export function App() {
   });
 
   if (!archiveStatus || archiveStatus.locked) {
-    return (
-      <div className="unlock-shell">
-        <form
-          className="unlock-card"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void unlock();
-          }}
-        >
-          <span className="welcome-mark">◌</span>
-          <div className="eyebrow">PRIVATE ARCHIVE</div>
-          <h1>
-            {archiveStatus?.needs_setup
-              ? "Create your archive"
-              : "Unlock Ritual"}
-          </h1>
-          <p>
-            {archiveStatus?.needs_setup
-              ? "Choose a passphrase to encrypt your local captures and search history. You will need it each time Ritual starts."
-              : "Enter your archive passphrase to open your captures and notes."}
-          </p>
-          {archiveStatus && (
-            <>
-              <label htmlFor="archive-passphrase">Passphrase</label>
-              <input
-                id="archive-passphrase"
-                type="password"
-                autoFocus
-                autoComplete={
-                  archiveStatus.needs_setup
-                    ? "new-password"
-                    : "current-password"
-                }
-                value={passphrase}
-                onChange={(event) => setPassphrase(event.target.value)}
-              />
-              {archiveStatus.needs_setup && (
-                <>
-                  <label htmlFor="archive-confirmation">
-                    Confirm passphrase
-                  </label>
-                  <input
-                    id="archive-confirmation"
-                    type="password"
-                    autoComplete="new-password"
-                    value={confirmation}
-                    onChange={(event) => setConfirmation(event.target.value)}
-                  />
-                </>
-              )}
-              <button
-                className="primary"
-                type="submit"
-                disabled={unlocking || !passphrase}
-              >
-                {unlocking
-                  ? "Unlocking…"
-                  : archiveStatus.needs_setup
-                    ? "Create encrypted archive"
-                    : "Unlock archive"}
-              </button>
-            </>
-          )}
-          {notice && (
-            <p className="unlock-error" role="alert">
-              {notice}
-            </p>
-          )}
-        </form>
-      </div>
-    );
+    return <p role="status">{notice || "Opening your local archive…"}</p>;
   }
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark">◌</span>
+          <span className="brand-mark">
+            <HandwrittenR />
+          </span>
           <div>
             <strong>Ritual</strong>
             <small>Your thought companion</small>
@@ -1131,7 +1041,9 @@ export function App() {
                 </div>
               ) : (
                 <div className="welcome">
-                  <div className="welcome-mark">◌</div>
+                  <div className="welcome-mark">
+                    <HandwrittenR />
+                  </div>
                   <h2>
                     {view === "Inbox"
                       ? "Everything starts with a capture."

@@ -17,11 +17,6 @@ import type {
 } from "./types";
 export const api = {
   archiveStatus: () => invoke<ArchiveStatus>("archive_status"),
-  unlockArchive: (passphrase: string, confirmation?: string) =>
-    invoke<void>("unlock_archive", {
-      passphrase,
-      confirmation: confirmation ?? null,
-    }),
   captureWindow: () => invoke<CaptureOutcome>("capture_window"),
   captureRegion: () => invoke<CaptureOutcome>("capture_region"),
   ocrStatus: () => invoke<string>("ocr_status"),

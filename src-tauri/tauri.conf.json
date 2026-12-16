@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Ritual",
-  "version": "0.1.0",
+  "version": "0.1.0-alpha.1",
   "identifier": "app.ritual.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -25,7 +25,12 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["appimage"],
-    "icon": ["icons/icon.png", "icons/icon.ico"]
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
   }
 }

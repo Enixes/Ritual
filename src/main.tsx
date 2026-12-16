@@ -1,15 +1,27 @@
-import React from "react";
 import { createRoot } from "react-dom/client";
-import { App, CaptureToast, SearchOverlay } from "./App";
-import "./style.css";
-createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    {new URLSearchParams(location.search).has("toast") ? (
-      <CaptureToast />
-    ) : new URLSearchParams(location.search).has("overlay") ? (
-      <SearchOverlay />
-    ) : (
-      <App />
-    )}
-  </React.StrictMode>,
-);
+const root = createRoot(document.getElementById("root")!);
+const params = new URLSearchParams(location.search);
+if (
+  params.has("quick") ||
+  params.has("writing") ||
+  (/Mac/.test(navigator.platform) &&
+    !params.has("overlay") &&
+    !params.has("toast"))
+) {
+  import("./writing/Writing").then(({ Writing }) =>
+    root.render(<Writing quick={params.has("quick")} />),
+  );
+} else {
+  Promise.all([import("./App"), import("./style.css")]).then(
+    ([{ App, CaptureToast, SearchOverlay }]) =>
+      root.render(
+        params.has("toast") ? (
+          <CaptureToast />
+        ) : params.has("overlay") ? (
+          <SearchOverlay />
+        ) : (
+          <App />
+        ),
+      ),
+  );
+}

@@ -36,24 +36,14 @@ impl Drop for Store {
 }
 
 impl Store {
+    #[cfg(windows)]
     pub fn open(root: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
-                .map_err(|e| e.to_string())?;
-        }
         let lock = acquire_lock(&root)?;
         for folder in ["records", "media", "derivatives"] {
             fs::create_dir_all(root.join(folder)).map_err(|e| e.to_string())?;
         }
-        #[cfg(windows)]
         let crypto = Some(Crypto::load_or_create(&root)?);
-        #[cfg(target_os = "linux")]
-        let crypto = None;
-        #[cfg(not(any(windows, target_os = "linux")))]
-        return Err("Ritual archive is not available on this platform yet".into());
         let store = Self {
             crypto,
             root,
@@ -69,39 +59,6 @@ impl Store {
         self.crypto.is_none()
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn needs_setup(&self) -> bool {
-        !self.root.join("archive.key.argon2").exists()
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn unlock(&mut self, passphrase: &str, confirmation: Option<&str>) -> Result<(), String> {
-        if !self.is_locked() {
-            return Ok(());
-        }
-        if self.needs_setup() {
-            let mut has_data = ["settings.enc", "search.enc", "archive.key.dpapi"]
-                .iter()
-                .any(|name| self.root.join(name).exists());
-            for folder in ["records", "media", "derivatives"] {
-                for entry in fs::read_dir(self.root.join(folder)).map_err(|e| e.to_string())? {
-                    let path = entry.map_err(|e| e.to_string())?.path();
-                    has_data |= path.extension().and_then(|x| x.to_str()) == Some("enc");
-                }
-            }
-            if has_data {
-                return Err(
-                    "Existing archive data has no Linux key; refusing to replace it".into(),
-                );
-            }
-        }
-        self.crypto = Some(Crypto::unlock_linux(&self.root, passphrase, confirmation)?);
-        if let Err(error) = self.recover() {
-            self.crypto = None;
-            return Err(error);
-        }
-        Ok(())
-    }
     #[cfg(test)]
     pub fn test(root: PathBuf) -> Self {
         fs::create_dir_all(&root).unwrap();
@@ -221,12 +178,7 @@ impl Store {
                         schema_version: 1,
                         capture_id: record.id.clone(),
                         kind: "uia_text".into(),
-                        extractor: if cfg!(target_os = "linux") {
-                            "Linux AT-SPI"
-                        } else {
-                            "Windows UI Automation"
-                        }
-                        .into(),
+                        extractor: "Windows UI Automation".into(),
                         extractor_version: "1".into(),
                         created_at: chrono::Utc::now().to_rfc3339(),
                         text: text.into(),
@@ -507,55 +459,6 @@ mod tests {
             linked_note: None,
             created_with: "0.1.0".into(),
         }
-    }
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_archive_requires_unlock_after_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("archive");
-        let mut store = Store::open(root.clone()).unwrap();
-        assert!(store.is_locked());
-        assert!(store.needs_setup());
-        assert!(store.read_settings().is_err());
-        assert!(store
-            .unlock("a strong archive passphrase", Some("mismatch"))
-            .is_err());
-        assert!(!root.join("archive.key.argon2").exists());
-        store
-            .unlock(
-                "a strong archive passphrase",
-                Some("a strong archive passphrase"),
-            )
-            .unwrap();
-        store
-            .commit_capture(&test_record("c1"), b"image", None)
-            .unwrap();
-        drop(store);
-        let mut reopened = Store::open(root).unwrap();
-        assert!(reopened.is_locked());
-        assert!(!reopened.needs_setup());
-        assert!(reopened.unlock("wrong passphrase", None).is_err());
-        assert!(reopened.read_record("c1").is_err());
-        reopened
-            .unlock("a strong archive passphrase", None)
-            .unwrap();
-        assert_eq!(reopened.read_media("c1").unwrap(), b"image");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_refuses_new_key_for_existing_unkeyed_data() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("archive");
-        let mut store = Store::open(root.clone()).unwrap();
-        fs::write(root.join("records/old.enc"), b"existing ciphertext").unwrap();
-        assert!(store
-            .unlock(
-                "a strong archive passphrase",
-                Some("a strong archive passphrase")
-            )
-            .is_err());
-        assert!(!root.join("archive.key.argon2").exists());
     }
     #[test]
     fn archive_rejects_a_second_writer() {

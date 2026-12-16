@@ -1,0 +1,111 @@
+.settings-sheet {
+  max-height: calc(100% - 62px);
+  overflow: auto;
+}
+.ritual-window fieldset.voice-settings {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 6px 0 0;
+  padding: 12px 0 0;
+  font-size: 13px;
+}
+.voice-settings legend {
+  padding: 0 9px 0 0;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.ritual-window .voice-option {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 500;
+}
+.voice-option input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.voice-settings small,
+.voice-drafts small {
+  display: block;
+  color: var(--quiet);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.voice-settings [role="alert"] {
+  color: var(--accent);
+}
+.voice-settings button,
+.voice-drafts button {
+  padding: 7px 10px;
+  background: var(--wash);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  text-align: left;
+}
+.voice-settings button:hover,
+.voice-drafts button:hover {
+  background: var(--selected);
+}
+.voice-key {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.voice-key span {
+  color: var(--quiet);
+  font-size: 12px;
+}
+.voice-settings button:disabled {
+  opacity: 0.55;
+}
+.voice-drafts {
+  margin: 0 20px;
+  max-height: 30%;
+  overflow: auto;
+  color: var(--ink);
+  font-size: 13px;
+}
+.voice-drafts summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 6px 0;
+}
+.voice-drafts > div {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.voice-drafts p {
+  font: 16px/1.4 var(--body);
+  user-select: text;
+  margin: 6px 0;
+}
+.voice-drafts button {
+  margin: 7px 6px 0 0;
+}
+.voice-image {
+  display: inline-block;
+  vertical-align: top;
+  padding: 0;
+  text-align: left;
+  color: var(--quiet);
+  font:
+    12px -apple-system,
+    sans-serif;
+}
+.voice-image img {
+  display: block;
+  width: min(280px, 46vw);
+  aspect-ratio: 3/2;
+  object-fit: contain;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+.voice-image:hover img {
+  border-color: var(--accent);
+}

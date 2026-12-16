@@ -93,7 +93,6 @@ export type Settings = {
 };
 export type ArchiveStatus = {
   locked: boolean;
-  needs_setup: boolean;
 };
 export type CaptureOutcome = {
   status: string;

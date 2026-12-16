@@ -1,0 +1,11 @@
+{
+  "identifier": "writing",
+  "description": "Mac writing windows",
+  "platforms": ["macOS"],
+  "windows": ["main", "quick"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "dialog:allow-open"
+  ]
+}

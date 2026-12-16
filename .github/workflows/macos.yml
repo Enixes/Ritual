@@ -1,0 +1,77 @@
+name: Mac writing release
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*-alpha.*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm test
+      - name: Check silence and transcription errors without device permissions
+        run: |
+          xcrun swiftc -swift-version 5 -parse-as-library src-tauri/src/mac/Voice.swift scripts/test-voice.swift -o "$RUNNER_TEMP/voice-checks"
+          "$RUNNER_TEMP/voice-checks"
+      - run: npm run tauri build -- --bundles app
+      - name: Verify microphone access in the signed bundle
+        run: |
+          app=src-tauri/target/release/bundle/macos/Ritual.app
+          codesign --verify --deep --strict "$app"
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist"
+          codesign -d --entitlements - --xml "$app" > "$RUNNER_TEMP/entitlements.plist"
+          /usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' "$RUNNER_TEMP/entitlements.plist" | grep true
+      - name: Package the tested Apple silicon app
+        run: |
+          app=src-tauri/target/release/bundle/macos/Ritual.app
+          version=$(node -p 'require("./package.json").version')
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
+          lipo -verify_arch arm64 "$app/Contents/MacOS/ritual"
+          zip="Ritual-$version-macos-arm64.zip"
+          ditto -c -k --keepParent "$app" "$zip"
+          shasum -a 256 "$zip" > "$zip.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ritual-Mac
+          path: Ritual-*-macos-arm64.zip*
+          if-no-files-found: error
+
+  publish-alpha:
+    needs: mac
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-26
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Ritual-Mac
+          path: release
+      - name: Publish the verified Mac prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+          test "$GITHUB_REF_NAME" = "v$version"
+          zip="Ritual-$version-macos-arm64.zip"
+          (cd release && shasum -a 256 -c "$zip.sha256")
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
+            --title "Ritual for Mac · $version" --notes-file "releases/$GITHUB_REF_NAME.md" \
+            "release/$zip" "release/$zip.sha256"

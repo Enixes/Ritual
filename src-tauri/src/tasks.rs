@@ -1,7 +1,10 @@
-use crate::{knowledge, model::Note, store::Store};
+use crate::model::Note;
+#[cfg(any(test, windows))]
+use crate::{knowledge, store::Store};
 use chrono::{Duration, Local, Months, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(any(test, windows))]
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -32,6 +35,7 @@ pub struct TaskChanges {
     pub completed: bool,
 }
 
+#[cfg(any(test, windows))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Reflection {
     pub highlights: String,
@@ -39,6 +43,7 @@ pub struct Reflection {
     pub source_revision: Option<String>,
 }
 
+#[cfg(any(test, windows))]
 #[derive(Clone, Debug, Serialize)]
 pub struct DaySummary {
     pub today: Vec<Task>,
@@ -48,6 +53,7 @@ pub struct DaySummary {
     pub yesterday_reflection: Reflection,
     pub today_reflection: Reflection,
 }
+#[cfg(any(test, windows))]
 #[derive(Clone, Debug, Serialize)]
 pub struct CalendarDay {
     pub date: String,
@@ -55,6 +61,7 @@ pub struct CalendarDay {
     pub notes: Vec<String>,
 }
 
+#[cfg(any(test, windows))]
 pub fn calendar_range(
     store: &Store,
     start: NaiveDate,
@@ -187,8 +194,30 @@ pub fn parse_note(note: &Note) -> Vec<Task> {
     let mut fence: Option<(char, usize)> = None;
     let mut result = Vec::new();
     let source_revision = revision(&note.content);
+    let mut frontmatter = note.content.lines().next() == Some("---")
+        && note
+            .content
+            .lines()
+            .skip(1)
+            .any(|l| matches!(l, "---" | "..."));
+    let mut day_projection = false;
     for (index, line) in note.content.lines().enumerate() {
+        if frontmatter {
+            if index > 0 && matches!(line, "---" | "...") {
+                frontmatter = false;
+            }
+            continue;
+        }
         let trimmed = line.trim_start();
+        if fence.is_none() && trimmed.trim_end() == "<!-- ritual:day:start -->" {
+            day_projection = true;
+        }
+        if day_projection {
+            if trimmed.trim_end() == "<!-- ritual:day:end -->" {
+                day_projection = false;
+            }
+            continue;
+        }
         let fence_char = trimmed.chars().next().unwrap_or(' ');
         let fence_len = trimmed.chars().take_while(|c| *c == fence_char).count();
         if fence_char == '`' || fence_char == '~' {
@@ -209,6 +238,7 @@ pub fn parse_note(note: &Note) -> Vec<Task> {
     result
 }
 
+#[cfg(any(test, windows))]
 pub fn list(store: &Store) -> Result<Vec<Task>, String> {
     Ok(knowledge::list_notes(store)?
         .iter()
@@ -249,8 +279,14 @@ fn render(task: &Task) -> String {
         .take_while(|c| c.is_whitespace())
         .collect::<String>();
     let mut output = format!(
-        "{}- [{}] {}",
+        "{}{} [{}] {}",
         indent,
+        task.source_line
+            .trim_start()
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '*' | '+'))
+            .unwrap_or('-'),
         if task.completed { "x" } else { " " },
         task.text.trim()
     );
@@ -358,9 +394,21 @@ fn insert_daily_task(content: &str, day: &str, task_line: &str) -> String {
     }
     let mut offset = 0;
     let mut managed_start = content.len();
+    let mut yaml = content.lines().next() == Some("---")
+        && content
+            .lines()
+            .skip(1)
+            .any(|line| matches!(line, "---" | "..."));
     let mut fence: Option<(char, usize)> = None;
     for line in content.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+        if yaml {
+            if offset > 0 && matches!(trimmed, "---" | "...") {
+                yaml = false;
+            }
+            offset += line.len();
+            continue;
+        }
         let first = trimmed.chars().next().unwrap_or(' ');
         let count = trimmed.chars().take_while(|ch| *ch == first).count();
         if first == '`' || first == '~' {
@@ -386,7 +434,8 @@ fn insert_daily_task(content: &str, day: &str, task_line: &str) -> String {
         }
         if fence.is_none()
             && (trimmed.starts_with("<!-- ritual:ledger:start")
-                || trimmed == "<!-- ritual:reflection:start -->")
+                || trimmed == "<!-- ritual:reflection:start -->"
+                || trimmed == "<!-- ritual:day:start -->")
         {
             managed_start = managed_start.min(offset);
         }
@@ -409,7 +458,7 @@ fn insert_daily_task(content: &str, day: &str, task_line: &str) -> String {
     output
 }
 
-pub fn create(store: &Store, changes: TaskChanges) -> Result<Task, String> {
+pub(crate) fn new_task(changes: TaskChanges) -> Result<(String, Task), String> {
     valid_changes(&changes)?;
     if changes.completed {
         return Err("New tasks must be open".into());
@@ -445,6 +494,17 @@ pub fn create(store: &Store, changes: TaskChanges) -> Result<Task, String> {
             task.scheduled = task.anchor.clone();
         }
     }
+    Ok((day, task))
+}
+
+pub(crate) fn insert_task(content: &str, day: &str, task: &Task) -> String {
+    insert_daily_task(content, day, &render(task))
+}
+
+#[cfg(any(test, windows))]
+pub fn create(store: &Store, changes: TaskChanges) -> Result<Task, String> {
+    let (day, task) = new_task(changes)?;
+    let path = task.path.clone();
     let existing = knowledge::read_note(store, &path).ok();
     let content = existing.as_ref().map(|n| n.content.as_str()).unwrap_or("");
     let updated = insert_daily_task(content, &day, &render(&task));
@@ -459,9 +519,19 @@ pub fn create(store: &Store, changes: TaskChanges) -> Result<Task, String> {
         .ok_or("Task was not saved".into())
 }
 
+#[cfg(any(test, windows))]
 pub fn update(store: &Store, original: Task, changes: TaskChanges) -> Result<Task, String> {
-    valid_changes(&changes)?;
     let note = knowledge::read_note(store, &original.path)?;
+    let (updated, content) = edit_task(&note, &original, changes)?;
+    knowledge::save_note_checked(store, &original.path, &content, &note.content)?;
+    Ok(updated)
+}
+pub(crate) fn edit_task(
+    note: &Note,
+    original: &Task,
+    changes: TaskChanges,
+) -> Result<(Task, String), String> {
+    valid_changes(&changes)?;
     if revision(&note.content) != original.source_revision {
         return Err("Note changed outside Ritual. Reload the vault before editing.".into());
     }
@@ -481,6 +551,12 @@ pub fn update(store: &Store, original: Task, changes: TaskChanges) -> Result<Tas
     updated.due = changes.due;
     updated.priority = changes.priority;
     updated.repeat = changes.repeat;
+    if updated.repeat != current.repeat
+        || updated.scheduled != current.scheduled
+        || updated.due != current.due
+    {
+        updated.anchor = None;
+    }
     if updated.repeat.is_some() && updated.anchor.is_none() {
         let today = Local::now().date_naive().to_string();
         updated.anchor = Some(
@@ -523,10 +599,10 @@ pub fn update(store: &Store, original: Task, changes: TaskChanges) -> Result<Tas
         &original.source_line,
         &replacement,
     )?;
-    knowledge::save_note_checked(store, &original.path, &content, &note.content)?;
-    Ok(updated)
+    Ok((updated, content))
 }
 
+#[cfg(any(test, windows))]
 pub fn summary(store: &Store, date: NaiveDate) -> Result<DaySummary, String> {
     let yesterday = date - Duration::days(1);
     let tasks = list(store)?;
@@ -585,8 +661,11 @@ pub fn summary(store: &Store, date: NaiveDate) -> Result<DaySummary, String> {
     })
 }
 
+#[cfg(any(test, windows))]
 const REF_START: &str = "<!-- ritual:reflection:start -->";
+#[cfg(any(test, windows))]
 const REF_END: &str = "<!-- ritual:reflection:end -->";
+#[cfg(any(test, windows))]
 fn reflection_body(r: &Reflection) -> String {
     format!(
         "{REF_START}\n## Highlights\n{}\n\n## Improve tomorrow\n{}\n{REF_END}",
@@ -594,6 +673,7 @@ fn reflection_body(r: &Reflection) -> String {
         r.improve_tomorrow.trim()
     )
 }
+#[cfg(any(test, windows))]
 pub fn reflection(store: &Store, date: NaiveDate) -> Result<Reflection, String> {
     let path = format!("Daily/{date}.md");
     let Ok(note) = knowledge::read_note(store, &path) else {
@@ -636,6 +716,7 @@ pub fn reflection(store: &Store, date: NaiveDate) -> Result<Reflection, String> 
         source_revision,
     })
 }
+#[cfg(any(test, windows))]
 pub fn save_reflection(
     store: &Store,
     date: NaiveDate,

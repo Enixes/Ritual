@@ -1,18 +1,40 @@
-# Linux acceptance run
+# Mac writing release checks
 
-Run the task workflow on X11 and Hyprland Wayland. Capture also needs live checks on KDE and GNOME Wayland before either desktop can be marked supported. X11 needs ImageMagick; Hyprland needs `grim`; KDE needs Spectacle; GNOME needs `gdbus`. KDE and GNOME require Python 3 with PyGObject/AT-SPI and `/dev/shm`. Tesseract 5 enables the OCR check.
+Run `npm test`, then `npm run tauri build -- --bundles app`. Launch the resulting Ritual.app from Finder. Use a disposable Markdown folder for the following checks.
 
-1. Launch with an empty app data folder, create an archive passphrase, quit, and relaunch. The archive must remain locked until the correct passphrase is entered. A wrong passphrase must reveal no records.
-2. Choose an existing Markdown vault. After unlock, Tasks must open first and find nested checkboxes across notes without changing them. Fenced code examples must not appear as tasks. Add, edit, schedule, prioritize, and complete a task with the keyboard. Edit the same note externally, then verify Ritual rejects a stale task update.
-3. Today must include scheduled, due, and overdue work; undated work belongs in Backlog. Confirm progress counts only timestamped completions. Write yesterday's highlights and improvement focus; inspect today's dashboard and the daily Markdown note. Complete daily, weekly, and monthly repeats, including one anchored on January 31, and inspect the next occurrence.
-4. Use Calendar's month and week views. Tasks should appear on scheduled and due dates. Each day should show its daily note, task source note, and explicitly linked notes. Open a linked note or capture from a task. Search a task in All and Knowledge in the app and global overlay; Recall must return captures only.
-5. Set one test app to Allow, one to Deny, and leave a third at the default Ask. Settings must report each desktop shortcut as pending, bound, denied, or unavailable; Rebind must retry. On Hyprland, press the region hotkey while another app is active and verify the picker opens. Compare with the in-app Select Region button. Repeat the hotkey check on X11. Close and reopen Ritual from the tray, then pause and resume capture.
-6. Capture the allowed app. Verify screenshot, app, title, timestamp, and bounds. Denied and paused capture must save nothing. Ask must show a preview before saving. Try the floating confirmation's Open, Annotate, and Delete actions.
-7. Drag a region. Its green translucent highlight should follow the selection while leaving the screenshot visible. Cancel with Escape and verify no record appears. Move the selection with arrows, resize with Shift and arrows, and save with Enter. Confirm cropped pixels, bounds, and record type. Reduced-motion preference must remove the transition.
-8. Confirm Tesseract availability in Settings. Capture visible text, wait for OCR, search for it under Recall, and inspect the derived artifact. Try AT-SPI text from a supported app when available.
-9. Use `/` or Ctrl K to search, arrows to choose, and Enter to open. Use `1`/`2`/`3`/`4` for Tasks, Calendar, Notes, and Inbox; `J`/`K` to navigate; `N` to add a task; and `?` for the keyboard guide. Typing in an editor must not trigger navigation shortcuts.
-10. Open a capture with `J`/`K`. Annotate with `E` and Ctrl S, promote with `P`, link with `L`, and delete with Delete after confirmation. Edit a Markdown note in Ritual, then externally; a stale save must fail without overwriting the external edit. Follow a `[[ritual:capture:<id>]]` link. Create a note with `N` in Notes; a duplicate title must leave the existing note untouched.
-11. Open `Daily/YYYY-MM-DD.md`. Capture ledger regeneration must be byte-stable when records are unchanged. Task and reflection sections must survive it. Delete a capture, restart, and confirm its record, screenshot, text derivatives, search result, and ledger entry are gone.
-12. Export and inspect the manifest. Compare a screenshot SHA-256 with its record and open exported Markdown independently. In app data, records, media, derivatives, settings, and the index must remain encrypted `.enc` files; no readable screenshot or extracted text may be staged there.
+1. Start in a fresh profile. Watch the signature land above the setup steps. Preview and replay the marks for all three themes with Animate margins turned off. With Reduce Motion enabled, check that the preview shows the finished mark. Keep or change the folder and set a Quick Note shortcut. Quit before finishing and confirm setup returns with saved choices. Select Start writing and type while setup fades. Press Return and confirm that the first character is saved. Relaunch and verify Today opens with the composer focused. Test Skip setup and reopening setup from Writing settings. On a subsequent launch, type immediately during the opening stroke. Check the first character. Press ⌘N and test autosave, the first-line filename, and the absence of a file for an untouched blank note.
+2. Open a folder containing nested notes, frontmatter, task metadata, fenced code, and mixed line endings. Edit one paragraph and compare the original and saved bytes elsewhere in the file.
+3. Create two notes with the same first line. Check both files, the suffix, sidebar search, and stable filenames after changing a first line.
+4. Put the caret mid-note, scroll, collapse the sidebar, and quit immediately after typing. Reopen, select Resume, and verify the text and session. Repeat with the red close button, the Dock, and in rapid note switching.
+5. Modify an open file in another editor. Test both conflict actions. Make the folder temporarily unavailable and check draft recovery and locating the folder. An unsuccessful save must leave the writing recoverable.
+6. From another app press ⌃⌥N, type, and press Escape. Reopen, resume, and save with ⌘Return. Verify one file, previous-app focus, and the unchanged selection in Ritual. Test the menu-bar fallback and rebinding to an available shortcut.
+7. Quit and relaunch. Watch the centered Ritual signature write all six letters, dot the i, and cross the t. After the periwinkle highlight lands, watch the same signature shrink into the sidebar while the note appears. Check the landing in a narrow and a wide window. With the sidebar collapsed, the signature should fade and the sidebar should stay closed. Listen for one short marker sound at the start of the highlight. Repeat while typing during the pen stroke and with Reduce Motion enabled. Both should show the finished mark immediately and skip the sound.
+8. Compare the Dock icon, the sidebar signature, the Quick Note header, and the monochrome menu-bar icon in light and dark mode. Opening Quick Note or revealing the library should leave the launch sound silent. Check sidebar transitions, editor contrast, and keyboard navigation.
 
-On KDE and GNOME Wayland, verify that capture uses the active window only, the PNG dimensions match its bounds, private screenshot staging is removed, and denied permissions save nothing. Those desktops remain release gaps until their live runs pass.
+9. Select Frosted Glass and move both the library and Quick Note over differently colored windows. Check that their editor and sidebar pick up the changing backdrop, including when unfocused. Enable Reduce Transparency and verify both surfaces become solid.
+
+## Ledger acceptance
+
+1. Import nested Markdown with frontmatter, ordinary checkboxes, code fences, and mixed line endings. Check that estimated dates create no past daily files. Type a thought on Today, promote it, and open the resulting note from the journal. Check its History and restore a version as a separate file.
+2. Edit a standalone note rapidly, save a Quick Note and a voice capture, then open the daily file. Check for one link per note, distinct capture types, and no entry for generated context. Edit outside the automatic section while another note arrives. Leave the journal and check that both changes survive.
+3. Repeat across local midnight, sleep, a timezone change, a leap day and a year boundary. Check that the last saved version for each writing day remains readable. Rename a note outside Ritual and check the link after refocusing. Delete the note and check that its saved version remains accessible from Calendar.
+4. Test all five task filters and search. Create a task for a future date, set a different deadline, complete a recurring task, and open its source. Check that Calendar shows both dates and the completion day. Edit the source externally before submitting a task change and confirm the stale edit fails safely.
+5. Break a day marker in a disposable daily page. Save another note, verify the original is safe, then repair the marker and retry. Check the three themes, small windows, Reduce Motion, and a vault with at least 1,000 notes. Confirm snapshots never appear in Notes, Tasks, or search.
+
+## Hold a thought
+
+The native smoke check uses temporary files and requests no microphone or screen permission. Run the last line on a Mac with English (US) speech assets to exercise the first and last words.
+
+```sh
+xcrun swiftc -swift-version 5 -parse-as-library src-tauri/src/mac/Voice.swift scripts/test-voice.swift -o "$TMPDIR/ritual-voice-checks"
+"$TMPDIR/ritual-voice-checks"
+"$TMPDIR/ritual-voice-checks" --speech
+```
+
+For live acceptance, use the packaged app on macOS 26 or later with a disposable vault.
+
+1. Skip voice setup. Check that no device permission dialogs appear. Enable Hold to speak in Writing settings and allow the microphone. Try a disposable thought. Verify feedback and no note, image, or audio left behind. Test a conflicting shortcut and rebind both shortcuts.
+2. Leave an unsaved sentence in Ritual, then focus a browser form. Hold ⌃⌥Space and speak immediately. Release after the final word and continue typing in the form. Check both ends of the transcript, one file, unchanged focus, and the original caret and scroll in Ritual. Test a silent tap and two successive holds. Verify that the microphone indicator turns off after release.
+3. Enable pointer clipping. Test a chart and text, then scroll and move the mouse while talking. Verify one crop at the starting point, no ink panel in the image, correct scale, and an operable relative link in Ritual and another Markdown editor. Repeat on a second display, near an edge, in full screen, in all three themes, and with Reduce Motion.
+4. Disable Apple Intelligence and try offline with assets installed. Deny screen permission and check for a transcript alone. With Apple Intelligence available, open and edit the new note while context is pending. Check that the suggestion remains separate. Repeat with an external edit.
+5. Interrupt transcription and reopen, or disconnect the vault before release. Confirm the local recovery draft survives relaunch. Restore the original folder, retry, and verify one note and no leftover audio. Also try Discard. Close the writing window and repeat a capture. Opt in to login, sign out and in, and check for quiet startup and working shortcuts.
