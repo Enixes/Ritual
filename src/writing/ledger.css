@@ -265,7 +265,7 @@
 }
 .ledger-content
   :is(.page-links, .task-meta, .stream, .looking-back)
-  button:hover {
+  button:not(.task-form button):hover {
   color: var(--accent);
   background: none;
   text-decoration: underline;
@@ -299,7 +299,10 @@
   font-variant-numeric: tabular-nums;
   padding-top: 4px;
 }
-.stream article :is(p, button:not(.turn-into, .stream-clip)) {
+.stream article > .task-form {
+  grid-column: 1 / -1;
+}
+.stream article > div :is(p, button:not(.turn-into, .stream-clip)) {
   font: 17px/1.38 var(--body);
   overflow-wrap: anywhere;
   padding: 0;
@@ -461,6 +464,22 @@
   max-width: 100%;
   min-height: 30px;
   padding: 5px;
+}
+/* WebKit displays today's date in an empty field, just like an actual plan. */
+.task-attributes [data-date-empty="true"]:not(:focus-within) input {
+  grid-area: 2 / 1;
+  opacity: 0;
+}
+.task-attributes [data-date-empty="true"]:not(:focus-within)::after {
+  content: "No date";
+  grid-area: 2 / 1;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  padding: 5px;
+  font-size: 12px;
+  pointer-events: none;
 }
 .ledger-actions {
   gap: 4px;

@@ -1,0 +1,78 @@
+.ritual-window fieldset.insight-settings {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  margin: 6px 0 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 12px 0 0;
+}
+.insight-settings legend {
+  padding-right: 9px;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.ritual-window .insight-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-weight: 500;
+}
+.insight-choice input {
+  accent-color: var(--accent);
+  margin: 0;
+}
+.insight-choice span {
+  color: var(--accent);
+  font-size: 12px;
+  margin-left: auto;
+  text-decoration: underline var(--marker) 1.5px;
+  text-underline-offset: 3px;
+}
+.insight-settings small,
+.insight-settings ul {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+.insight-settings ul {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+}
+.insight-settings li {
+  display: flex;
+  gap: 8px;
+}
+.insight-settings li svg {
+  flex: none;
+  color: var(--accent);
+}
+.setup .insight-settings ul {
+  gap: 12px;
+  font-size: 14px;
+  color: var(--ink);
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+  margin-top: 8px;
+}
+.setup .insight-settings small {
+  font-size: 13px;
+}
+.insight-availability {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.insight-availability [role="alert"] {
+  color: var(--accent);
+}
+.insight-availability button {
+  padding: 6px 10px;
+  font-size: 12px;
+  background: var(--wash);
+  border: 1px solid var(--line);
+}

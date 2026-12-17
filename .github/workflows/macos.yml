@@ -39,9 +39,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
       - run: npm test
+      - name: Check the listening animation and display edges
+        run: |
+          xcrun swiftc -swift-version 5 -parse-as-library src-tauri/src/mac/Listening.swift scripts/test-listening.swift -o "$RUNNER_TEMP/listening-checks"
+          "$RUNNER_TEMP/listening-checks"
       - name: Check silence and transcription errors without device permissions
         run: |
-          xcrun swiftc -swift-version 5 -parse-as-library src-tauri/src/mac/Voice.swift scripts/test-voice.swift -o "$RUNNER_TEMP/voice-checks"
+          xcrun swiftc -swift-version 5 -parse-as-library src-tauri/src/mac/Voice.swift src-tauri/src/mac/Listening.swift scripts/test-voice.swift -o "$RUNNER_TEMP/voice-checks"
           "$RUNNER_TEMP/voice-checks"
       - run: npm run tauri build -- --bundles app
       - name: Verify microphone access in the signed bundle

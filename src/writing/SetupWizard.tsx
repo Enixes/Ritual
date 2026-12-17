@@ -1,4 +1,5 @@
 import { VoiceSettings } from "./Voice";
+import { InsightSettings } from "./InsightSettings";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   AppearanceSettings,
@@ -35,6 +36,13 @@ const steps = [
     title: "Hold a thought",
     detail:
       "Point at something and speak without leaving the app you’re in. This is optional. You can set it up later in Writing settings.",
+  },
+  {
+    id: "insights",
+    label: "Note insights",
+    title: "Make sense of your notes",
+    detail:
+      "Note insights are optional. You can change your choice later in Writing settings.",
   },
 ] as const;
 
@@ -79,6 +87,7 @@ export function SetupWizard(props: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const step = steps[index];
   useLayoutEffect(() => {
+    heading.current?.closest(".setup-scroll")?.scrollTo(0, 0);
     heading.current?.focus({ preventScroll: true });
   }, [index]);
   async function perform(action: () => Promise<void>) {
@@ -120,6 +129,9 @@ export function SetupWizard(props: Props) {
             <p>{step.detail}</p>
             <fieldset className="setup-controls" disabled={busy}>
               {step.id === "voice" && <VoiceSettings />}
+              {step.id === "insights" && (
+                <InsightSettings onSavingChange={setBusy} />
+              )}
               {step.id === "appearance" && (
                 <AppearanceSettings
                   display={props.display}

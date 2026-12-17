@@ -17,6 +17,7 @@ fn main() {
         let swift = xcrun(&["--find", "swiftc"]);
         let sdk = xcrun(&["--sdk", "macosx", "--show-sdk-path"]);
         println!("cargo:rerun-if-changed=src/mac/Voice.swift");
+        println!("cargo:rerun-if-changed=src/mac/Listening.swift");
         println!("cargo:rerun-if-changed=Info.plist");
         println!("cargo:rerun-if-changed=Entitlements.plist");
         let status = Command::new(&swift)
@@ -38,7 +39,7 @@ fn main() {
                 "-module-cache-path",
             ])
             .arg(out.join("swift-cache"))
-            .args(["src/mac/Voice.swift", "-o"])
+            .args(["src/mac/Voice.swift", "src/mac/Listening.swift", "-o"])
             .arg(out.join("libRitualVoice.a"))
             .status()
             .unwrap();

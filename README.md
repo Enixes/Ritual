@@ -1,72 +1,84 @@
-# Ritual for Mac
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="96" alt="">
+</p>
 
-[Download the first Mac alpha](https://github.com/Enixes/Ritual/releases/tag/v0.1.0-alpha.1) · [Installation and known limitations](releases/v0.1.0-alpha.1.md)
+<h1 align="center">Ritual for Mac</h1>
 
-Ritual opens to Today, a daily journal of your thoughts, writing, and commitments. Press Return to save a thought, choose Resume to return to your last sentence, or press **⌃⌥N** to write from another app.
+<p align="center">
+  A Markdown notebook for the thought you just had and the day it belongs to.
+</p>
 
-## Start writing
+<p align="center">
+  <a href="https://github.com/Enixes/Ritual/releases/tag/v0.1.0-alpha.1"><strong>Download the Mac alpha</strong></a> ·
+  <a href="docs/guide.md">Take a tour</a> ·
+  <a href="docs/voice.md">Try voice capture</a> ·
+  <a href="#build-on-a-mac">Build from source</a>
+</p>
 
-On the first launch, choose your writing surface, notes folder, Quick Note shortcut, and optional voice capture, or select **Skip setup** to start with your current settings. You can revisit these choices with **Open setup…** in Writing settings. The first nonempty line names the file. Ritual saves after a short pause and keeps that filename as you edit. The sidebar searches names, paths, and note text. Click **Open Existing Folder…** to work with your own Markdown vault, including nested folders.
+Write a line in **Today**, press **⌃⌥N** from another app, or hold **⌃⌥Space** and speak. Ritual keeps your notes, tasks and daily journal in one folder of ordinary Markdown files. Come back by date, even when you’ve forgotten the title.
 
-The writing settings in the toolbar show the current folder and let you reveal it in Finder or change the Quick Note shortcut. By default, notes live in `~/Library/Application Support/app.ritual.desktop/Notes`. Notes are ordinary UTF-8 files. Dirty drafts and reading positions stay locally in the app's webview storage.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/today-dark.png">
+  <img src="docs/screenshots/today.png" alt="Today in Ritual. Notes for a Saturday sound walk sit beside a checklist, with a link to resume The city before breakfast.">
+</picture>
 
-| Shortcut | Action |
-| --- | --- |
-| ⌘1 / ⌘2 / ⌘3 / ⌘4 | Today / Notes / Tasks / Calendar |
-| ⌘N | Start a standalone note |
-| ⌘S | Save the current note |
-| ⌘F | Search the library |
-| ⌘, | Open writing settings |
-| ⌃⌥N | Open Quick Note from another app |
-| Hold ⌃⌥Space | Speak a thought and release to save it when voice capture is enabled |
-| ⌘Return | Save a quick note and return to the previous app |
-| Escape | Tuck away the quick draft |
+> [!NOTE]
+> **Which version should I use?** The [Apple silicon alpha](releases/v0.1.0-alpha.1.md) includes writing, Quick Note, voice capture, Tasks and Calendar. It’s ad hoc signed and hasn’t been notarized by Apple, so macOS may block it. **Build the current source** for the speech language picker, spoken task commands, Note insights and the new listening animation. The screenshots show that build with sample notes.
 
-The editor styles Markdown while you write. Move the cursor onto a line to work with its syntax. If a file changes outside Ritual, choose **Save as Copy** to keep your version or **Use Disk Version** to load the external edit.
+## From one line to a Saturday plan
 
-## Your daily ledger
+You’re planning a sound walk. What does the neighbourhood sound like before breakfast?
 
-**Today** brings your timeline, voice clippings, commitments, yesterday’s unfinished work, and reflection together. A thought entered here becomes a timestamped line in `Daily/YYYY-MM-DD.md`. Choose **Turn into note** to move it into a standalone file and leave a link in the journal. Quick Note and voice capture already create standalone files.
+**Catch a detail.** In **Today** (⌘1), type _The milk bottles clink in pairs. Start the piece there._ Press **Return**. The line gets a timestamp in the day’s journal. Choose **Turn into note** when you want a whole page. A link stays behind.
 
-**Notes** returns to the previous note, caret, and scroll position. Select **History** to browse writing days, open a read-only version, copy its text, or restore it as a new note. Command-click a generated note link in a daily page to open its source.
+**Sketch the route.** Press **⌘N** to start _The city before breakfast_. The first line names the file. The editor shows Markdown syntax on the line you’re working on and styles the rest as you write. **Resume** takes you back to the sentence you left.
 
-**Tasks** finds Markdown checkboxes throughout the vault. Click the task text to edit it, the checkbox to complete it, or the source name to jump to the original line. The [task guide](TASKS.md) covers dates, repeats, and completion history.
+**Pack for Saturday.** Write `- [ ] Charge the recorder` in the note. Open **Tasks** (⌘3), find it in **Backlog** and schedule it for Friday. Open **Calendar** (⌘4) to see it beside Friday’s writing. Check it off and Ritual updates the original line.
 
-**Calendar** shows writing days, plans, deadlines, and completions. Choose a day to read its journal, see a past version, or plan a task. Dates use the Mac’s local calendar. Existing notes get a labeled estimate from frontmatter or file metadata. Importing them does not create historical daily pages.
-
-### What stays in your folder
-
-Ritual updates its links and completions between `<!-- ritual:day:start -->` and `<!-- ritual:day:end -->`. Write your own material outside those markers. If you’re editing that daily note, automatic updates wait until you leave it.
-
-**Earlier text remains in the vault.** The hidden `.ritual/history/` folder contains a catalog and one Markdown version per edited day. A later save on the same day replaces that day’s version. Versions can include text you subsequently deleted. A sync or backup service that includes hidden folders may copy this history. Include it when moving a vault to preserve the date trail. Screenshots are linked separately and are not duplicated in snapshots.
+[Walk through your first day](docs/guide.md) · [See how dates and repeats work](TASKS.md)
 
 ## Hold a thought
 
-On a supported Mac running macOS 26 or later, open **Writing settings → Voice capture** and turn on **Hold to speak**. Allow microphone access and let Ritual prepare the speech language for your Mac. The first download may need an internet connection. Choose **Try a disposable thought** to check the shortcut without saving a note.
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/listening.png">
+    <img src="docs/screenshots/listening.gif" width="690" alt="The ink circle around Ritual’s handwritten r responds to speech, then becomes a page or a checked box. Shown in Warm Paper, Frosted Glass and White Paper.">
+  </picture>
+</p>
 
-Point at something in another app, hold **⌃⌥Space**, speak, and release. A small ink mark responds when the microphone is listening. **Saved** means the Markdown file and any available clipping have reached the selected folder. Closing the writing window keeps both shortcuts available. **Start Ritual at login** opens quietly in the menu bar.
+Point at something, hold **⌃⌥Space**, speak and release. The ink beside your pointer responds to your voice. Ritual saves the transcript, optionally with one clipping of what you pointed at. Your browser keeps focus.
 
-**Include a pointer clipping** is a separate opt-in. It requires Screen Recording access and captures one 480 × 320-point region per hold. The region shifts inward near a display edge. Images live under `Attachments/Ritual/` and use relative Markdown links. Click the preview to open the PNG. Anything visible there, including sensitive text, can become part of the note. If the folder syncs, its images sync with it.
+- **“Remind me to ask Mira for headphones tomorrow.”** Ritual saves your words and adds a scheduled task. Direct English commands work without Apple Intelligence.
+- **“We should ask the baker tomorrow if we can record.”** Ritual saves a note. Choose **Make task** in Today, or review a suggestion if you’ve enabled **Note insights**.
 
-Speech processing stays on the Mac. Ritual saves the transcript first. When supported, Apple Intelligence can add a short Context paragraph using the image or text recognized locally by Vision. A note opened or changed during generation gets a separate suggestion. If transcription or saving fails, use **Retry** or **Discard** above the editor. Pending recordings live in `~/Library/Application Support/app.ritual.desktop/Voice` until saved or discarded. Restore the original notes folder before retrying a failed write.
+Voice and insights are separate opt-ins on supported Macs running macOS 26 or later. Apple’s on-device model can summarize recent writing and suggest tasks from typed or spoken notes. Each suggestion includes the words it came from.
+
+[Set up voice and insights](docs/voice.md) · [Try Hindi + English](docs/voice.md#speak-hindi-and-english-together) · [Find a missing task](docs/voice.md#i-spoke-a-note-where-is-my-task)
+
+## Take your writing with you
+
+Choose **Open Existing Folder…** to use an existing Markdown folder or start with Ritual’s local one. **Writing settings → Reveal in Finder** shows the files. No account is required.
+
+While trying the alpha, start with a copy of your notes. Ritual writes daily pages and updates checkboxes in place. The hidden `.ritual/history/` folder can retain text you later delete. If you sync the folder, that history and any pointer clippings may travel with it.
+
+[Folder layout, backups and recovery](docs/guide.md#inside-your-notes-folder) · [Keyboard shortcuts](docs/guide.md#keyboard-shortcuts)
 
 ## Build on a Mac
 
-Install Xcode Command Line Tools with the macOS 26 SDK or later (SDK 27 for image input), Node.js 22.14 or later, and stable Rust. In the project folder run:
+Use Node.js 22.14 or later, stable Rust and Xcode or Command Line Tools with the macOS 26 SDK or later. Quit any other copy of Ritual from the menu bar first. Closing the writing window leaves the app running.
+
+Run these commands from the repository root.
 
 ```sh
 npm ci
-npm run tauri dev
-```
-
-To test and build the local app:
-
-```sh
-npm test
 npm run tauri build -- --bundles app
 open src-tauri/target/release/bundle/macos/Ritual.app
 ```
 
-The Mac workflow builds and tests the writing release. The React editor and the Quick Note window share a Rust vault backend through Tauri. The existing Windows compatibility project has its own startup path. [Mac acceptance checks](QA.md) · [Product direction](VISION.md) · [License](LICENSE)
+[Development guide](docs/development.md) · [Mac release checklist](QA.md) · [Product direction](VISION.md) · [Windows compatibility](WINDOWS_HANDOFF.md)
 
-The opening highlight uses one stroke from “1_Highlighter.wav” by 15GPanskaZacekSamuel, trimmed and mixed to mono. [Original recording on Freesound](https://freesound.org/people/15GPanskaZacekSamuel/sounds/461809/) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+## Feedback and credits
+
+[Report an issue](https://github.com/Enixes/Ritual/issues) with your macOS version, build or commit, and steps to reproduce it. Please use sample text and keep private clippings out of reports.
+
+Ritual is licensed under the [Mozilla Public License 2.0](LICENSE). The opening marker sound uses one stroke from [1_Highlighter.wav by 15GPanskaZacekSamuel](https://freesound.org/people/15GPanskaZacekSamuel/sounds/461809/), trimmed and mixed to mono under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).

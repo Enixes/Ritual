@@ -3625,6 +3625,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "rand 0.8.8",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

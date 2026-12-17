@@ -24,27 +24,29 @@ const filters = [
 ] as const;
 type Filter = (typeof filters)[number];
 
-function TaskForm({
+export function TaskForm({
   task,
+  suggestion,
   date,
   close,
   mutate,
 }: {
   task?: Task;
+  suggestion?: Pick<TaskChanges, "text" | "scheduled" | "due">;
   date?: string;
   close: () => void;
   mutate: TaskActions["mutate"];
 }) {
   const [values, setValues] = useState<TaskChanges>(() => ({
-    text: task?.text || "",
-    scheduled: task ? task.scheduled : date || null,
-    due: task?.due || null,
+    text: task?.text || suggestion?.text || "",
+    scheduled: task ? task.scheduled : suggestion?.scheduled || date || null,
+    due: task?.due || suggestion?.due || null,
     priority: task?.priority || "normal",
     repeat: task?.repeat || null,
     completed: task?.completed || false,
   }));
   const [pending, setPending] = useState(false);
-  const [details, setDetails] = useState(!!task);
+  const [details, setDetails] = useState(!!task || !!suggestion);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
@@ -81,7 +83,7 @@ function TaskForm({
       />
       {details && (
         <div className="task-attributes">
-          <label>
+          <label data-date-empty={!values.scheduled}>
             Scheduled
             <input
               type="date"
@@ -91,7 +93,7 @@ function TaskForm({
               }
             />
           </label>
-          <label>
+          <label data-date-empty={!values.due}>
             Deadline
             <input
               type="date"
@@ -321,6 +323,11 @@ export function Agenda({
           !open.includes(t),
       );
   const done = tasks.filter((t) => t.completed && completedDay(t) === day);
+  const addedToday = calendar
+    ? []
+    : tasks.filter(
+        (t) => !t.completed && !nextDate(t) && t.path === `Daily/${day}.md`,
+      );
   const historical = calendar
     ? tasks.filter(
         (t) =>
@@ -334,6 +341,12 @@ export function Agenda({
       <h2>{calendar ? "Tasks" : "Things to do"}</h2>
       <TaskRows tasks={open} actions={actions} />
       <AddTask actions={actions} date={day} key={day} />
+      {addedToday.length > 0 && (
+        <>
+          <h3>Added today · Unscheduled</h3>
+          <TaskRows tasks={addedToday} actions={actions} />
+        </>
+      )}
       {soon.length > 0 && (
         <>
           <h3>Due soon</h3>

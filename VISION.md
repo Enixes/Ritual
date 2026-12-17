@@ -1,19 +1,29 @@
-# Ritual for Mac
+# What Ritual is for
 
-Ritual should make the distance between having a thought and writing it down as short as possible. The daily ledger connects what you wrote, what you planned, and what you finished. A date should bring back both your words and the notes they grew into.
+[← Ritual for Mac](README.md) · [Writing guide](docs/guide.md) · [Development](docs/development.md)
 
-## The writing surface
+Some thoughts arrive as a sentence. Others arrive as _“that bit, right there”_ while you’re looking at something else. Ritual should be ready for both. A week later, when you remember the morning but forget the filename, you should still be able to find the thought.
 
-A single ink stroke welcomes the first session. The page accepts typing as soon as the editor appears. Everyday launches open Today with the cursor in a new thought. Resume brings back the previous note, cursor, and scroll position. Warm paper, native controls, a system dark appearance, and reduced-motion support keep navigation familiar.
+## The day is the way back
 
-## Ownership
+A line in Today gets a timestamp. A longer note gets a link from the day you worked on it. A completed task leaves a record on the day you finished it. Calendar brings those threads together. A note can change over time and still have a version you can read from an earlier day.
 
-The user chooses where their Markdown lives. Ritual preserves the source, detects conflicting edits, and keeps a recoverable draft when a save fails. Quick Note, voice capture, and the main window write into the same vault.
+This is the point of a daily ledger. It should answer _What was I thinking about? What did I promise to do? What did I actually finish?_ without asking you to file every thought first.
 
-## Hold a thought
+## Keep the interruption small
 
-A held shortcut lets the writer speak without losing their place in another app. One optional pointer clipping grounds the thought in what they were seeing. Transcription, text recognition, and optional context generation happen on the Mac. The spoken words lead the note and remain intact when context is added.
+Quick Note should let you type a sentence and return to the app you were in. Voice capture should leave you there the whole time. The ink beside the pointer has a job. It tells you when the microphone is listening, when Ritual is writing and whether it saved a note or added a task.
 
-## Later releases
+The signature, paper, marker strokes and sound should make the notebook feel familiar. Typing takes priority over the opening flourish. The same information must be clear with motion and transparency reduced.
 
-Goals, external calendars, and assisted reviews are possible future milestones. The Windows compatibility implementation remains separate. Linux support is deferred to a later version.
+## Keep the writer in charge
+
+The words you wrote or dictated lead the note. An explicit spoken command can create a checkbox. An inferred task needs a quote you can check and a choice you can decline. When the model is unavailable, the note should already be useful.
+
+Your folder should make sense in Finder. Markdown, relative image links and visible dates keep the writing portable. Earlier versions deserve the same care as current notes, including a clear explanation of what remains after deletion.
+
+## What can wait
+
+Goals and external calendar integration are possibilities for later releases. The first test for any addition is whether it helps someone catch a thought, return to it or follow through without making the next blank page harder to reach.
+
+[Try the current experience](docs/guide.md) · [Check it against these promises](QA.md)

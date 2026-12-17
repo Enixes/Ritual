@@ -1,12 +1,15 @@
 import {
   Ledger,
   HistoryPanel,
+  useToday,
   destinations,
   type Destination,
   type Version,
 } from "./Ledger";
 import { localDay } from "./dates";
 import { VoiceSettings, VoiceDrafts } from "./Voice";
+import { InsightSettings } from "./InsightSettings";
+import { useInsights } from "./useInsights";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -84,6 +87,12 @@ export function Writing({ quick }: { quick: boolean }) {
   const setupPanel = useRef<HTMLElement>(null);
   const setupActive =
     !quick && (workspace?.setup_version === 0 || revisitSetup);
+  const today = useToday();
+  const insights = useInsights(
+    !quick && !setupActive && workspace?.available ? workspace.vault : null,
+    today,
+    notes,
+  );
   const [settings, setSettings] = useState(false),
     [shortcut, setShortcut] = useState("");
   const [epoch, setEpoch] = useState(0),
@@ -839,6 +848,7 @@ export function Writing({ quick }: { quick: boolean }) {
               Apply shortcut
             </button>
             <VoiceSettings />
+            <InsightSettings />
             <button
               onClick={() => {
                 setSettings(false);
@@ -915,6 +925,8 @@ export function Writing({ quick }: { quick: boolean }) {
           !setupActive && (
             <Ledger
               key={workspace.vault}
+              today={today}
+              insights={insights}
               view={view}
               folder={workspace.vault}
               notes={notes}

@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use uuid::Uuid;
 
+pub(super) mod insights;
+pub(super) mod voice_tasks;
+
 const START: &str = "<!-- ritual:day:start -->";
 const END: &str = "<!-- ritual:day:end -->";
 type Stamp = DateTime<FixedOffset>;
@@ -128,6 +131,8 @@ pub(super) struct Activity {
     at: Option<Stamp>,
     kind: String,
     removed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    voice_task: Option<voice_tasks::Draft>,
 }
 #[derive(Serialize)]
 pub(super) struct Day {
@@ -390,6 +395,7 @@ impl Index {
                 id: *id,
                 path: r.path.clone(),
                 removed: r.removed,
+                voice_task: None,
                 at: visit.map(|v| v.at),
                 kind: visit
                     .map(|v| v.kind.clone())
@@ -498,7 +504,14 @@ impl Index {
         let path = daily(day);
         let journal = read_optional(&self.root, &path)?;
         let text = journal.as_ref().map(|n| n.content.as_str()).unwrap_or("");
-        let entries = self.activities(day);
+        let mut entries = self.activities(day);
+        for entry in &mut entries {
+            if entry.kind == "voice" && !entry.removed {
+                if let Some(note) = self.cache.get(&entry.path) {
+                    entry.voice_task = voice_tasks::draft(note, day);
+                }
+            }
+        }
         let thoughts = thoughts(text)
             .into_iter()
             .filter(|t| !entries.iter().any(|e| t.text == link(&e.path)))
@@ -954,17 +967,62 @@ pub(super) fn task_create(
     state: State<Writing>,
     folder: PathBuf,
     changes: TaskChanges,
+    review: Option<insights::Review>,
+    voice: Option<voice_tasks::Origin>,
 ) -> Result<(), String> {
     let (date, task) = tasks::new_task(changes)?;
     state.with_vault(&folder, |root| {
-        let old = read_optional(root, &task.path)?;
-        let body = tasks::insert_task(old.as_ref().map_or("", |n| &n.content), &date, &task);
-        let saved = write(root, &task.path, old.as_ref(), &body)?;
-        state.record(root, &saved, "task");
-        Ok(())
+        let id = if let Some(review) = review {
+            let book = state.ledger.lock().map_err(err)?;
+            Some(review.verify(&book, root, &task)?)
+        } else if let Some(voice) = voice {
+            Some(voice.verify(&state, root, &task)?)
+        } else {
+            None
+        };
+        state.insert_task(root, &date, task, id)
     })?;
     changed(&app);
     Ok(())
+}
+
+impl Writing {
+    // All writers hold the same vault lock. A replay can arrive before a scan.
+    fn insert_task(
+        &self,
+        root: &Path,
+        date: &str,
+        mut task: Task,
+        id: Option<String>,
+    ) -> Result<(), String> {
+        let old = read_optional(root, &task.path)?;
+        if let Some(id) = id {
+            task.id = id;
+            let book = self.ledger.lock().map_err(err)?;
+            if book.tasks.values().flatten().any(|t| t.id == task.id)
+                || old
+                    .as_ref()
+                    .is_some_and(|n| tasks::parse_note(n).iter().any(|t| t.id == task.id))
+            {
+                return Ok(());
+            }
+        }
+        let content = tasks::insert_task(old.as_ref().map_or("", |n| &n.content), date, &task);
+        // An unfinished code fence can hide a checkbox. Only acknowledge a
+        // task that the same parser used by Today can read back.
+        let preview = Note {
+            path: task.path.clone(),
+            title: String::new(),
+            modified_at: String::new(),
+            content,
+        };
+        if !tasks::parse_note(&preview).iter().any(|t| t.id == task.id) {
+            return Err("Check the daily note for an unclosed code block, then retry.".into());
+        }
+        let saved = write(root, &task.path, old.as_ref(), &preview.content)?;
+        self.record(root, &saved, "task");
+        Ok(())
+    }
 }
 #[tauri::command]
 pub(super) fn task_update(

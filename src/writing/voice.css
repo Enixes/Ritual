@@ -27,6 +27,26 @@
   margin: 0;
   accent-color: var(--accent);
 }
+.voice-language {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 500;
+}
+.voice-language select {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background-color: var(--wash);
+  color: var(--ink);
+  font: inherit;
+}
+.voice-language select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .voice-settings small,
 .voice-drafts small {
   display: block;

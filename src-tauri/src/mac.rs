@@ -69,6 +69,8 @@ struct Preferences {
     shortcut: String,
     #[serde(default)]
     voice: voice::Options,
+    #[serde(default)]
+    insights: bool,
 }
 
 struct Writing {
@@ -113,6 +115,7 @@ impl Writing {
                 let prefs = Preferences {
                     setup_version: 0,
                     voice: Default::default(),
+                    insights: false,
                     appearance: Appearance::default(),
                     vault: vault.canonicalize().map_err(err)?,
                     shortcut: "Ctrl+Alt+N".into(),
@@ -593,6 +596,10 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ledger::insights::insights_status,
+            ledger::insights::insights_configure,
+            ledger::insights::insights_sources,
+            ledger::insights::insights_generate,
             ledger::ledger_poll,
             ledger::ledger_status,
             ledger::ledger_day,
@@ -649,6 +656,7 @@ mod appearance_tests {
         let prefs: Preferences =
             serde_json::from_str(r#"{"vault":"/Notes","shortcut":"Ctrl+Alt+N"}"#).unwrap();
         assert_eq!(prefs.setup_version, 0);
+        assert!(!prefs.insights);
         assert_eq!(prefs.appearance, Appearance::default());
         assert_eq!(prefs.vault, PathBuf::from("/Notes"));
     }

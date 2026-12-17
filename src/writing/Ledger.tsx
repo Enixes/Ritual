@@ -8,7 +8,9 @@ import {
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Note, Task } from "../types";
-import { Agenda, Tasks, type TaskActions } from "./Tasks";
+import { Agenda, TaskForm, Tasks, type TaskActions } from "./Tasks";
+import { TodayInsights } from "./TodayInsights";
+import type { Insights } from "./useInsights";
 import {
   label,
   localDay,
@@ -29,6 +31,12 @@ type Entry = {
   kind: string;
   at: string | null;
   removed: boolean;
+  voice_task?: {
+    revision: string;
+    text: string;
+    scheduled: string | null;
+    due: string | null;
+  };
 };
 type Thought = { line: number; time: string; text: string };
 type LedgerDay = {
@@ -53,6 +61,8 @@ type History = {
   days: string[];
 };
 type Props = {
+  today: string;
+  insights: Insights;
   view: Exclude<Destination, "Notes">;
   folder: string;
   notes: Note[];
@@ -68,7 +78,7 @@ const title = (path: string) =>
   path.split("/").pop()?.replace(/\.md$/, "") || path;
 const fullDate = (day: string) =>
   label(day, { month: "long", day: "numeric", year: "numeric" });
-function useToday() {
+export function useToday() {
   const [today, setToday] = useState(() => localDay());
   useEffect(() => {
     let timer = 0;
@@ -205,12 +215,16 @@ function Thumbnail({ folder, id }: { folder: string; id: string }) {
 }
 function Stream({
   data,
+  tasks,
+  insights,
   notes,
   folder,
   actions,
   version,
 }: {
   data: LedgerDay;
+  tasks: Task[];
+  insights: Insights;
   notes: Note[];
   folder: string;
   actions: TaskActions;
@@ -218,7 +232,18 @@ function Stream({
 }) {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [makingTask, setMakingTask] = useState<string>();
+  const taskById = useMemo(
+    () => new Map(tasks.map((task) => [task.id, task])),
+    [tasks],
+  );
   const byPath = useMemo(() => new Map(notes.map((n) => [n.path, n])), [notes]);
+  const spoken = new Map(
+    insights?.briefs
+      .find((b) => b.day === data.day)
+      ?.readings.filter((r) => r.voice)
+      .map((r) => [r.path, r]),
+  );
   const rows = [
     ...data.entries.map((entry) => ({
       time: entry.at?.slice(11, 16) || "",
@@ -293,6 +318,12 @@ function Stream({
           );
         }
         const n = byPath.get(entry.path);
+        const reading = spoken.get(entry.path);
+        const draft = entry.voice_task;
+        const linked =
+          draft &&
+          (taskById.get("voice-" + entry.id) ??
+            reading?.tasks.map((t) => taskById.get(t.id)).find(Boolean));
         const clip =
           entry.kind === "voice"
             ? n?.content.match(/Attachments\/Ritual\/([a-f0-9-]{36})\.png/)?.[1]
@@ -325,21 +356,54 @@ function Stream({
                 }
               >
                 {entry.kind === "voice" && !past
-                  ? n?.content.split("\n")[0] || title(entry.path)
+                  ? reading?.title ||
+                    n?.content.split("\n")[0] ||
+                    title(entry.path)
                   : title(entry.path)}
               </button>
               <small>
                 {type}
                 {entry.removed ? " · Removed" : ""}
                 {time && <button onClick={showVersion}>Saved version</button>}
+                {linked ? (
+                  <button
+                    onClick={() => actions.open(linked.path, linked.line)}
+                    title={linked.text}
+                  >
+                    {linked.completed ? "Task completed" : "Task added"} ↗
+                  </button>
+                ) : draft && !past && makingTask !== entry.id ? (
+                  <button onClick={() => setMakingTask(entry.id)}>
+                    Make task
+                  </button>
+                ) : null}
                 {past && !entry.removed && time && (
                   <button onClick={() => actions.open(entry.path)}>
                     Current ↗
                   </button>
                 )}
               </small>
+              {reading?.cleaned && (
+                <details className="transcript-preview">
+                  <summary>Cleaned transcript</summary>
+                  <p>{reading.cleaned}</p>
+                </details>
+              )}
               {clip && <Thumbnail id={clip} folder={folder} />}
             </div>
+            {!past && draft && !linked && makingTask === entry.id && (
+              <TaskForm
+                key={draft.revision}
+                suggestion={draft}
+                close={() => setMakingTask(undefined)}
+                mutate={(command, args) =>
+                  actions.mutate(command, {
+                    ...args,
+                    voice: { id: entry.id, revision: draft.revision },
+                  })
+                }
+              />
+            )}
           </article>
         );
       })}
@@ -511,7 +575,7 @@ function Month({
 
 export function Ledger(props: Props) {
   const { folder, notes, view, calendar, open, version } = props;
-  const today = useToday(),
+  const today = props.today,
     day = view === "Calendar" ? props.selected : today;
   const [data, setData] = useState<LedgerDay>(),
     [tasks, setTasks] = useState<Task[]>([]),
@@ -596,6 +660,11 @@ export function Ledger(props: Props) {
                     </button>
                   )}
                 </div>
+                <TodayInsights
+                  insights={props.insights}
+                  tasks={tasks}
+                  actions={actions}
+                />
               </>
             ) : (
               <Month
@@ -627,6 +696,8 @@ export function Ledger(props: Props) {
                 <div className="journal-columns">
                   <Stream
                     data={data}
+                    tasks={tasks}
+                    insights={isToday ? props.insights : null}
                     notes={notes}
                     actions={actions}
                     folder={folder}

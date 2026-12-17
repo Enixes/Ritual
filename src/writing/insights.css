@@ -1,0 +1,105 @@
+.today-insights {
+  margin: 15px 0 28px;
+  overflow-wrap: anywhere;
+}
+.daily-brief {
+  padding: 4px 0 4px 18px;
+  border-left: 2px solid var(--marker);
+}
+.brief-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--accent);
+}
+.daily-brief p {
+  max-width: 67ch;
+  font: 18px/1.48 var(--body);
+  user-select: text;
+}
+.daily-brief small {
+  margin-top: 5px;
+}
+.brief-topics {
+  margin-top: 7px;
+  color: var(--accent);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.ledger-content :is(.daily-brief, .transcript-preview) summary {
+  font-size: 12px;
+  margin: 8px 0 0;
+}
+.ledger-content .daily-brief summary:hover,
+.ledger-content .insight-sources button:hover,
+.ledger-content .insight-quote:hover {
+  color: var(--accent);
+}
+.insight-sources > div {
+  margin-top: 10px;
+  padding-left: 13px;
+  border-left: 1px solid var(--line);
+}
+.insight-sources button {
+  font-size: 13px;
+  padding: 0;
+  font-weight: 500;
+}
+.insight-sources small {
+  margin-top: 2px;
+}
+.ledger-content .insight-proposals h2 {
+  margin: 24px 0 5px;
+  font-size: 20px;
+}
+.insight-task {
+  padding: 11px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 18px;
+  align-items: start;
+  border-bottom: 1px solid var(--line);
+}
+.insight-task p {
+  font: 17px/1.4 var(--body);
+}
+.insight-task .task-form {
+  grid-column: 1 / -1;
+}
+.ledger-content .insight-quote {
+  color: var(--quiet);
+  padding: 3px 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ledger-content .suggested-date,
+.insight-quote span {
+  color: var(--accent);
+  font-size: 12px;
+}
+.insight-quote span {
+  margin-left: 3px;
+}
+.today-insights > small {
+  margin-top: 10px;
+}
+.today-insights > small button {
+  padding: 3px;
+  color: var(--accent);
+}
+.transcript-preview p {
+  padding: 6px 0;
+  user-select: text;
+  white-space: pre-wrap;
+}
+@container (max-width: 615px) {
+  .insight-task {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .insight-task .ledger-actions {
+    justify-content: flex-start;
+  }
+}

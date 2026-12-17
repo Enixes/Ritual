@@ -44,20 +44,21 @@ fn dispatch(args: Value) -> Ticket {
 fn wait(ticket: Ticket) -> Response {
     ticket.recv().map_err(err)?
 }
-async fn call(args: Value) -> Response {
+pub(super) async fn call(args: Value) -> Response {
     let ticket = dispatch(args);
     tauri::async_runtime::spawn_blocking(move || wait(ticket))
         .await
         .map_err(err)?
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Options {
     pub(super) shortcut: String,
     enabled: bool,
     pointer: bool,
     language: String,
+    direct_tasks: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -66,6 +67,7 @@ impl Default for Options {
             enabled: false,
             pointer: false,
             language: String::new(),
+            direct_tasks: true,
         }
     }
 }
@@ -95,6 +97,10 @@ struct Draft {
     vault: PathBuf,
     language: String,
     test: bool,
+    // Snapshot the choice and local date on press. Older recovery drafts
+    // never acquire new side effects just because the app was upgraded.
+    #[serde(default)]
+    command_day: Option<chrono::NaiveDate>,
     transcript: Option<String>,
     path: Option<String>,
     error: Option<String>,
@@ -133,6 +139,31 @@ impl Job {
     }
     fn message(&self, text: &str) {
         dispatch(json!({"op":"message","id":self.id,"text":text}));
+    }
+    fn save_capture(&mut self, state: &Writing) -> Result<(String, String, bool), String> {
+        let vault = self.draft.vault.clone();
+        state.with_vault(&vault, |root| {
+            let (path, body) = self.commit(root)?;
+            let _ = fs::remove_file(self.dir.join("audio.caf"));
+            let note = vault::read_note(root, &path)?;
+            state.record(root, &note, "voice");
+            let added = if let Some(day) = self.draft.command_day {
+                if note.content != body {
+                    return Err("The saved note changed. Use Make task on the voice note.".into());
+                }
+                ledger::voice_tasks::add_command(state, root, &note, day)
+                    .map_err(|e| format!("Note saved. Couldn’t add the task. {e}"))?
+            } else {
+                false
+            };
+            state
+                .voice
+                .enriching
+                .lock()
+                .unwrap()
+                .insert(root.join(&path), false);
+            Ok((path, body, added))
+        })
     }
     fn commit(&mut self, root: &Path) -> Result<(String, String), String> {
         let mut body = self.draft.transcript.clone().ok_or("Missing transcript")?;
@@ -274,7 +305,8 @@ pub(super) async fn voice_configure(
     value: String,
 ) -> Result<(), String> {
     let state = app.state::<Writing>();
-    let mut next = state.prefs.lock().map_err(err)?.voice.clone();
+    let previous = state.prefs.lock().map_err(err)?.voice.clone();
+    let mut next = previous.clone();
     match action.as_str() {
         "login" => {
             return call(json!({"op":"login","enabled":enabled}))
@@ -294,15 +326,23 @@ pub(super) async fn voice_configure(
             }
             next.pointer = enabled;
         }
-        "enable" => {
-            if enabled {
-                let result = call(json!({"op":"prepare"})).await?;
+        "direct_tasks" => next.direct_tasks = enabled,
+        "enable" | "language" => {
+            if action == "language" {
+                next.language = value;
+            } else {
+                next.enabled = enabled;
+            }
+            if next.enabled || action == "language" {
+                let result = call(json!({
+                    "op": "prepare", "language": next.language, "install": next.enabled
+                }))
+                .await?;
                 next.language = result["language"]
                     .as_str()
                     .ok_or("Speech language unavailable.")?
                     .into();
             }
-            next.enabled = enabled;
         }
         "shortcut" => next.shortcut = value,
         _ => return Err("Unknown voice setting.".into()),
@@ -323,6 +363,11 @@ pub(super) async fn voice_configure(
                 return Err("Release the voice shortcut first.".into());
             }
             let mut p = state.prefs.lock().map_err(err)?;
+            // Another settings panel may have changed the shortcut or disabled
+            // capture while macOS was downloading the selected speech model.
+            if p.voice != previous {
+                return Err("Voice settings changed. Please try again.".into());
+            }
             if p.shortcut.parse::<Shortcut>().map_err(err)? == key {
                 return Err("Quick Note already uses this shortcut.".into());
             }
@@ -398,6 +443,8 @@ pub(super) fn route(app: &AppHandle, key: &Shortcut, event: ShortcutState) {
                 vault: p.vault,
                 language: p.voice.language,
                 test,
+                command_day: (p.voice.direct_tasks && !test)
+                    .then(|| chrono::Local::now().date_naive()),
                 ..Draft::default()
             },
         };
@@ -419,7 +466,8 @@ pub(super) fn route(app: &AppHandle, key: &Shortcut, event: ShortcutState) {
         state.voice.busy.lock().unwrap().insert(id);
         let started = dispatch(json!({
             "op":"begin", "id":id, "folder":job.dir,
-            "theme":p.appearance.theme, "pointer":p.voice.pointer
+            "theme":p.appearance.theme, "animateMargins":p.appearance.animate_margins,
+            "pointer":p.voice.pointer
         }));
         *held = Some(Held { job, started });
     } else if let Some(Held { job, started }) = held.take() {
@@ -506,27 +554,22 @@ fn save(app: &AppHandle, job: &mut Job) -> Result<(), String> {
     }
     let state = app.state::<Writing>();
     let vault = job.draft.vault.clone();
-    let (path, body) = state.with_vault(&vault, |root| {
-        let result = job.commit(root)?;
-        if let Ok(note) = vault::read_note(root, &result.0) {
-            state.record(root, &note, "voice");
-        }
-        state
-            .voice
-            .enriching
-            .lock()
-            .unwrap()
-            .insert(root.join(&result.0), false);
-        Ok(result)
+    let (path, body, added) = job.save_capture(&state).inspect_err(|_| {
+        let _ = app.emit_to("main", "library-changed", ());
     })?;
-    let _ = fs::remove_file(job.dir.join("audio.caf"));
     // The saved note is now authoritative. A quit during optional generation
     // must not resurrect a completed capture as a pending audio draft.
     job.draft.saved = true;
     let _ = job.update();
-    job.message("Saved");
+    job.message(if added { "Task added" } else { "Saved" });
     let _ = app.emit_to("main", "library-changed", ());
-    let context = if job.dir.join("clip.png").is_file() {
+    let use_model = || {
+        state
+            .prefs
+            .lock()
+            .is_ok_and(|p| p.insights && p.vault == vault)
+    };
+    let context = if job.dir.join("clip.png").is_file() && use_model() {
         wait(dispatch(
             json!({"op":"context","folder":job.dir,"text":job.draft.transcript}),
         ))
@@ -536,7 +579,7 @@ fn save(app: &AppHandle, job: &mut Job) -> Result<(), String> {
         None
     };
     let file = vault.join(&path);
-    if let Some(text) = context {
+    if let Some(text) = context.filter(|_| use_model()) {
         let updated = format!("{body}\n## Context\n\n{text}\n");
         let result = state.with_vault(&vault, |root| {
             if state.voice.enriching.lock().unwrap().get(&file) != Some(&false) {
@@ -656,10 +699,66 @@ mod tests {
         let (_dir, state, _job) = fixture();
         let p = state.prefs.lock().unwrap();
         assert!(!p.voice.enabled && !p.voice.pointer);
+        let previous: Options =
+            serde_json::from_str(r#"{"enabled":true,"language":"en_IN"}"#).unwrap();
+        assert!(previous.direct_tasks);
         assert_ne!(
             p.shortcut.parse::<Shortcut>().unwrap(),
             p.voice.shortcut.parse::<Shortcut>().unwrap()
         );
+    }
+
+    #[test]
+    fn spoken_request_and_clipping_survive_replay_with_exactly_one_task() {
+        let (_dir, state, mut job) = fixture();
+        let root = job.draft.vault.clone();
+        assert!(!state.prefs.lock().unwrap().insights);
+        let day = "2026-12-31".parse().unwrap();
+        job.draft.command_day = Some(day);
+        job.draft.transcript = Some("Remind me to call Mira tomorrow.".into());
+        fs::write(job.dir.join("clip.png"), b"test").unwrap();
+        let (path, body, added) = job.save_capture(&state).unwrap();
+        assert!(added && body.contains("![Pointer clipping]"));
+        let mut replay = Job::load(&state, job.id).unwrap();
+        assert_eq!(replay.save_capture(&state).unwrap().0, path);
+        let daily = vault::read_note(&root, "Daily/2027-01-01.md").unwrap();
+        let rows = crate::tasks::parse_note(&daily);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, "Call Mira");
+        assert_eq!(rows[0].scheduled.as_deref(), Some("2027-01-01"));
+        assert_eq!(vault::read_note(&root, &path).unwrap().content, body);
+    }
+
+    #[test]
+    fn retry_after_daily_write_failure_preserves_the_note_and_undated_task() {
+        let (_dir, state, mut job) = fixture();
+        let root = job.draft.vault.clone();
+        job.draft.command_day = Some("2026-12-16".parse().unwrap());
+        job.draft.transcript = Some("Add a task to revise the draft.".into());
+        fs::write(job.dir.join("audio.caf"), b"test").unwrap();
+        fs::write(root.join("Daily"), b"Blocked").unwrap();
+        assert!(job.save_capture(&state).unwrap_err().contains("Note saved"));
+        let path = job.draft.path.clone().unwrap();
+        assert!(root.join(&path).exists());
+        assert!(!job.dir.join("audio.caf").exists());
+        fs::remove_file(root.join("Daily")).unwrap();
+        let mut replay = Job::load(&state, job.id).unwrap();
+        assert_eq!(replay.save_capture(&state).unwrap().0, path);
+        let daily = vault::read_note(&root, "Daily/2026-12-16.md").unwrap();
+        let rows = crate::tasks::parse_note(&daily);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text, "Revise the draft");
+        assert_eq!(rows[0].scheduled, None);
+    }
+
+    #[test]
+    fn disabling_direct_tasks_still_saves_the_voice_note() {
+        let (_dir, state, mut job) = fixture();
+        job.draft.transcript = Some("Remind me to water the plants.".into());
+        let (path, _, added) = job.save_capture(&state).unwrap();
+        assert!(!added);
+        assert!(job.draft.vault.join(path).is_file());
+        assert!(!job.draft.vault.join("Daily").exists());
     }
 
     #[test]

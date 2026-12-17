@@ -3,8 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./voice.css";
 
+type SpeechLanguage = { id: string; name: string; installed: boolean };
+
 interface VoiceStatus {
   available: boolean;
+  systemLanguage?: string;
+  languages?: SpeechLanguage[];
   loginAvailable: boolean;
   login: boolean;
   approval: boolean;
@@ -17,6 +21,7 @@ interface VoiceStatus {
     enabled: boolean;
     shortcut: string;
     pointer: boolean;
+    direct_tasks: boolean;
     language: string;
   };
 }
@@ -25,29 +30,62 @@ function configure(action: string, enabled = false, value = "") {
   return invoke<void>("voice_configure", { action, enabled, value });
 }
 
+function LanguageGroup({
+  label,
+  languages,
+}: {
+  label: string;
+  languages: SpeechLanguage[];
+}) {
+  if (!languages.length) return null;
+  return (
+    <optgroup label={label}>
+      {languages.map((item) => (
+        <option key={item.id} value={item.id}>
+          {item.name}
+        </option>
+      ))}
+    </optgroup>
+  );
+}
+
 export function VoiceSettings() {
   const [state, setState] = useState<VoiceStatus>();
   const [pending, setPending] = useState("");
+  const [requestedLanguage, setRequestedLanguage] = useState("");
   const [feedback, setFeedback] = useState("");
   const [armed, setArmed] = useState(false);
   const [recording, setRecording] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    const refresh = () =>
-      void invoke<VoiceStatus>("voice_status")
-        .then((status) => {
-          setState(status);
-          setArmed(status.testArmed);
-        })
-        .catch((e) => setError(String(e)));
+    let revision = 0;
+    function receive(status: VoiceStatus) {
+      revision++;
+      setState(status);
+      setArmed(status.testArmed);
+    }
+    const changed = (event: Event) =>
+      receive((event as CustomEvent<VoiceStatus>).detail);
+    async function refresh() {
+      const request = ++revision;
+      try {
+        const status = await invoke<VoiceStatus>("voice_status");
+        if (request === revision) receive(status);
+      } catch (e) {
+        if (request === revision) setError(String(e));
+      }
+    }
     refresh();
     const listener = listen<string>("voice-feedback", ({ payload }) => {
       setFeedback(payload);
       setArmed(false);
     });
     window.addEventListener("focus", refresh);
+    window.addEventListener("voice-settings-changed", changed);
     return () => {
+      revision++;
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("voice-settings-changed", changed);
       void listener.then((f) => f());
       void configure("test", false).catch(() => {});
     };
@@ -55,19 +93,31 @@ export function VoiceSettings() {
   async function update(action: string, enabled = false, value = "") {
     setError("");
     setFeedback("");
-    setPending(action);
+    setPending(action === "enable" && !enabled ? "disable" : action);
+    if (action === "language") setRequestedLanguage(value);
     try {
       await configure(action, enabled, value);
-      if (action === "test") setArmed(enabled);
-      if (action === "enable" && !enabled) setArmed(false);
-      setState(await invoke<VoiceStatus>("voice_status"));
+      // A download may finish after moving from setup to Writing settings.
+      const detail = await invoke<VoiceStatus>("voice_status");
+      window.dispatchEvent(
+        new CustomEvent("voice-settings-changed", { detail }),
+      );
     } catch (e) {
       setError(String(e));
     } finally {
+      setRequestedLanguage("");
       setPending("");
     }
   }
   const options = state?.options;
+  const languages = [...(state?.languages ?? [])].sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const languageId =
+    requestedLanguage || options?.language || state?.systemLanguage || "";
+  const language = languages.find((item) => item.id === languageId);
+  const preparing =
+    pending === "enable" || (pending === "language" && options?.enabled);
   const label = options?.shortcut
     .replace(/Ctrl|Control/i, "⌃")
     .replace(/Alt|Option/i, "⌥")
@@ -85,6 +135,7 @@ export function VoiceSettings() {
                 <input
                   type="checkbox"
                   checked={options.enabled}
+                  disabled={!options.enabled && !language}
                   onChange={(e) => void update("enable", e.target.checked)}
                 />
                 Hold to speak
@@ -93,6 +144,51 @@ export function VoiceSettings() {
                 Hold <kbd>{label}</kbd> and speak. Release to save a note. The
                 microphone is off between holds.
               </small>
+              <label className="voice-language">
+                Speech language
+                <select
+                  value={languageId}
+                  disabled={!languages.length}
+                  onChange={(e) =>
+                    void update("language", false, e.target.value)
+                  }
+                >
+                  {!language && (
+                    <option value={languageId} disabled>
+                      {languageId
+                        ? "Language unavailable"
+                        : "Choose a language…"}
+                    </option>
+                  )}
+                  <LanguageGroup
+                    label="On this Mac"
+                    languages={languages.filter((item) => item.installed)}
+                  />
+                  <LanguageGroup
+                    label="Available to download"
+                    languages={languages.filter((item) => !item.installed)}
+                  />
+                </select>
+              </label>
+              {language?.id === "mul_IN" && (
+                <small>
+                  Speak Hindi and English in one thought. Hindi may appear in
+                  Latin letters. Try a disposable thought to check the result.
+                </small>
+              )}
+              {preparing && language ? (
+                <small role="status">
+                  Preparing {language.name} on this Mac…
+                </small>
+              ) : !languages.length ? (
+                <small role="alert">
+                  No speech languages available on this Mac.
+                </small>
+              ) : !language ? (
+                <small role="alert">Choose an available speech language.</small>
+              ) : !options.enabled && !language.installed ? (
+                <small>Turning on Hold to speak downloads this language.</small>
+              ) : null}
               <button
                 type="button"
                 className="voice-key"
@@ -143,18 +239,34 @@ export function VoiceSettings() {
                       Shortcut unavailable. Choose another combination.
                     </small>
                   )}
+                  {!state.microphone && (
+                    <small>
+                      Allow Ritual in Privacy & Security → Microphone.
+                    </small>
+                  )}
+                  {language && !language.installed && !preparing && (
+                    <button
+                      type="button"
+                      onClick={() => void update("enable", true)}
+                    >
+                      Download speech language
+                    </button>
+                  )}
+                  <label className="voice-option">
+                    <input
+                      type="checkbox"
+                      checked={options.direct_tasks ?? true}
+                      onChange={(e) =>
+                        void update("direct_tasks", e.target.checked)
+                      }
+                    />
+                    Add tasks from spoken commands
+                  </label>
                   <small>
-                    {state.microphone
-                      ? "On-device speech · " +
-                        options.language.replace("_", "–")
-                      : "Allow Ritual in Privacy & Security → Microphone."}
+                    Start with “Remind me to…” or “Add a task to…” to save both
+                    a note and a task. Works without Apple Intelligence. Tasks
+                    track dates. Times stay in the text.
                   </small>
-                  <button
-                    type="button"
-                    onClick={() => void update("enable", true)}
-                  >
-                    Prepare speech language
-                  </button>
                   <label className="voice-option">
                     <input
                       type="checkbox"
@@ -168,12 +280,16 @@ export function VoiceSettings() {
                     {options.pointer && !state.screen
                       ? "Allow Screen Recording and reopen Ritual. Voice still works."
                       : state.model
-                        ? "Apple Intelligence can add context on this Mac."
+                        ? "Note insights can add context on this Mac."
                         : "Your note works without Apple Intelligence."}
                   </small>
                   <button
                     type="button"
-                    disabled={!state.registered || !state.microphone}
+                    disabled={
+                      !state.registered ||
+                      !state.microphone ||
+                      !language?.installed
+                    }
                     onClick={() => void update("test", !armed)}
                   >
                     {armed ? "Cancel test" : "Try a disposable thought"}
@@ -210,11 +326,11 @@ export function VoiceSettings() {
           )}
         </>
       )}
-      {pending && (
+      {(!state && !error) || (pending && !preparing) ? (
         <small role="status">
-          {pending === "enable" ? "Preparing on-device speech…" : "Updating…"}
+          {state ? "Updating…" : "Loading voice settings…"}
         </small>
-      )}
+      ) : null}
       {feedback && <small role="status">{feedback}</small>}
       {error && <small role="alert">{error}</small>}
     </fieldset>
